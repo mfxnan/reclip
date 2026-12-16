@@ -44,7 +44,7 @@ import Vision
     let request = VNDetectFaceRectanglesRequest()
     let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
     do {
-      try handler.execute([request])
+      try handler.perform([request])
       guard let firstFace = request.results?.first else {
         return nil
       }
