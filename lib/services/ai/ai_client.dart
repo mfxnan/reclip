@@ -1,0 +1,210 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:http/http.dart' as http;
+
+import '../../core/config/app_config.dart';
+
+class TranscriptSegment {
+  final double startSec;
+  final double endSec;
+  final String text;
+
+  const TranscriptSegment({
+    required this.startSec,
+    required this.endSec,
+    required this.text,
+  });
+
+  String toPromptLine() =>
+      '[${startSec.toStringAsFixed(1)}s-${endSec.toStringAsFixed(1)}s] $text';
+}
+
+class ViralMomentProposal {
+  final double startSec;
+  final double endSec;
+  final int viralScore;
+  final String headline;
+  final String caption;
+  final String hashtags;
+
+  const ViralMomentProposal({
+    required this.startSec,
+    required this.endSec,
+    required this.viralScore,
+    required this.headline,
+    required this.caption,
+    required this.hashtags,
+  });
+
+  double get durationSec => endSec - startSec;
+}
+
+class AiClient {
+  /// Transcribes 16kHz audio using Groq Free Tier Whisper Turbo.
+  static Future<List<TranscriptSegment>> transcribeWithGroq({
+    required String audioPath,
+    required String groqApiKey,
+    String language = 'id',
+  }) async {
+    final request = http.MultipartRequest(
+      'POST',
+      Uri.parse(AppConfig.groqWhisperUrl),
+    )
+      ..headers['Authorization'] = 'Bearer $groqApiKey'
+      ..fields['model'] = AppConfig.defaultGroqWhisperModel
+      ..fields['response_format'] = 'verbose_json'
+      ..fields['language'] = language
+      ..files.add(await http.MultipartFile.fromPath('file', audioPath));
+
+    final streamed = await request.send();
+    final body = await streamed.stream.bytesToString();
+    if (streamed.statusCode != 200) {
+      throw HttpException('Groq Whisper HTTP ${streamed.statusCode}: $body');
+    }
+
+    final decoded = jsonDecode(body) as Map<String, dynamic>;
+    final rawSegments = (decoded['segments'] as List<dynamic>? ?? [])
+        .cast<Map<String, dynamic>>();
+
+    return rawSegments
+        .map(
+          (s) => TranscriptSegment(
+            startSec: (s['start'] as num?)?.toDouble() ?? 0.0,
+            endSec: (s['end'] as num?)?.toDouble() ?? 0.0,
+            text: (s['text'] as String? ?? '').trim(),
+          ),
+        )
+        .where((s) => s.text.isNotEmpty && s.endSec > s.startSec)
+        .toList();
+  }
+
+  /// Selects viral 30-89s clips with hook headlines & captions using Gemini Free Tier or Groq LLM.
+  static Future<List<ViralMomentProposal>> analyzeMoments({
+    required List<TranscriptSegment> segments,
+    required String provider, // 'gemini' | 'groq'
+    required String apiKey,
+    int maxClips = 3,
+  }) async {
+    if (segments.isEmpty) return [];
+
+    final transcriptText = segments.map((s) => s.toPromptLine()).join('\n');
+    final prompt = '''
+Kamu adalah editor video pendek (TikTok / YouTube Shorts / Reels) profesional.
+Dari transkrip bertimestamp di bawah, pilih maksimal $maxClips momen paling viral.
+ATURAN WAJIB:
+1. Durasi setiap klip HARUS antara 30 sampai 89 detik (end_sec - start_sec >= 30 dan <= 89).
+2. Pastikan awal dan akhir klip membentuk kalimat/gagasan yang utuh.
+3. Balas HANYA dengan JSON array valid tanpa markdown, format:
+[{"start_sec": 12.0, "end_sec": 58.5, "viral_score": 88, "headline": "HOOK SINGKAT MAX 8 KATA", "caption": "Caption menarik 1-2 kalimat", "hashtags": "#podcast #edukasi #shorts"}]
+
+Transkrip:
+$transcriptText
+''';
+
+    final String rawJsonText;
+    if (provider == 'gemini') {
+      rawJsonText = await _callGemini(apiKey: apiKey, prompt: prompt);
+    } else {
+      rawJsonText = await _callGroqChat(apiKey: apiKey, prompt: prompt);
+    }
+
+    return parseAndValidateMoments(rawJsonText);
+  }
+
+  static List<ViralMomentProposal> parseAndValidateMoments(String rawOutput) {
+    final cleaned = rawOutput
+        .replaceAll(RegExp(r'^```json\s*', multiLine: true), '')
+        .replaceAll(RegExp(r'^```\s*', multiLine: true), '')
+        .trim();
+
+    final startIdx = cleaned.indexOf('[');
+    final endIdx = cleaned.lastIndexOf(']');
+    if (startIdx == -1 || endIdx <= startIdx) return [];
+
+    final list = jsonDecode(cleaned.substring(startIdx, endIdx + 1)) as List<dynamic>;
+    final proposals = <ViralMomentProposal>[];
+
+    for (final item in list.cast<Map<String, dynamic>>()) {
+      final start = (item['start_sec'] as num?)?.toDouble() ?? 0;
+      final end = (item['end_sec'] as num?)?.toDouble() ?? 0;
+      final duration = end - start;
+      if (duration < 28.0 || duration > 92.0) continue;
+
+      proposals.add(
+        ViralMomentProposal(
+          startSec: start,
+          endSec: end,
+          viralScore: ((item['viral_score'] as num?)?.toInt() ?? 75).clamp(1, 100),
+          headline: (item['headline'] as String? ?? 'Klip Pilihan').trim(),
+          caption: (item['caption'] as String? ?? '').trim(),
+          hashtags: (item['hashtags'] as String? ?? '#reclip #shorts').trim(),
+        ),
+      );
+    }
+    return proposals;
+  }
+
+  static Future<String> _callGemini({
+    required String apiKey,
+    required String prompt,
+  }) async {
+    final uri = Uri.parse(
+      '${AppConfig.geminiBaseUrl}/${AppConfig.defaultGeminiModel}:generateContent?key=$apiKey',
+    );
+    final resp = await http.post(
+      uri,
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({
+        'contents': [
+          {
+            'parts': [
+              {'text': prompt}
+            ]
+          }
+        ],
+        'generationConfig': {
+          'temperature': 0.4,
+          'responseMimeType': 'application/json',
+        }
+      }),
+    );
+
+    if (resp.statusCode != 200) {
+      throw HttpException('Gemini HTTP ${resp.statusCode}: ${resp.body}');
+    }
+    final data = jsonDecode(resp.body) as Map<String, dynamic>;
+    final candidates = data['candidates'] as List<dynamic>? ?? [];
+    if (candidates.isEmpty) throw Exception('Gemini tidak mengembalikan respons.');
+    final parts = (candidates.first['content']['parts'] as List<dynamic>?) ?? [];
+    return parts.map((p) => p['text'] as String? ?? '').join();
+  }
+
+  static Future<String> _callGroqChat({
+    required String apiKey,
+    required String prompt,
+  }) async {
+    final resp = await http.post(
+      Uri.parse(AppConfig.groqChatUrl),
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer $apiKey',
+      },
+      body: jsonEncode({
+        'model': AppConfig.defaultGroqModel,
+        'temperature': 0.4,
+        'messages': [
+          {'role': 'user', 'content': prompt}
+        ],
+      }),
+    );
+
+    if (resp.statusCode != 200) {
+      throw HttpException('Groq HTTP ${resp.statusCode}: ${resp.body}');
+    }
+    final data = jsonDecode(resp.body) as Map<String, dynamic>;
+    final choices = data['choices'] as List<dynamic>? ?? [];
+    if (choices.isEmpty) throw Exception('Groq tidak mengembalikan respons.');
+    return choices.first['message']['content'] as String? ?? '';
+  }
+}

@@ -1,0 +1,255 @@
+name: Release Android APK & iOS IPA
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Versi rilis (tanpa awalan v, contoh: 0.1.0)'
+        required: true
+        default: '0.1.0'
+      release_notes:
+        description: 'Penjelasan update apa saja yang baru dilakukan (opsional, default baca CHANGELOG.md)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  resolve-meta:
+    runs-on: ubuntu-latest
+    outputs:
+      version_name: ${{ steps.meta.outputs.version_name }}
+      tag_name: ${{ steps.meta.outputs.tag_name }}
+      build_number: ${{ steps.meta.outputs.build_number }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: meta
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            VER="${{ inputs.version }}"
+            VER="${VER#v}"
+            TAG="v${VER}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            VER="${TAG#v}"
+          fi
+          BUILD_NUM=$((100 + GITHUB_RUN_NUMBER))
+          echo "version_name=${VER}" >> "$GITHUB_OUTPUT"
+          echo "tag_name=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "build_number=${BUILD_NUM}" >> "$GITHUB_OUTPUT"
+
+  build-android:
+    needs: resolve-meta
+    runs-on: ubuntu-latest
+    outputs:
+      apk_name: ${{ steps.build.outputs.apk_name }}
+      apk_sha256: ${{ steps.build.outputs.apk_sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test
+
+      - name: Decode Permanent Android Keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [[ -z "$KEYSTORE_B64" ]]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 belum diset di GitHub Secrets!"
+            exit 1
+          fi
+          echo "$KEYSTORE_B64" | base64 --decode > "${{ runner.temp }}/reclip-release.jks"
+
+      - id: build
+        env:
+          CI: 'true'
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/reclip-release.jks
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          VER="${{ needs.resolve-meta.outputs.version_name }}"
+          BNUM="${{ needs.resolve-meta.outputs.build_number }}"
+          flutter build apk --release --build-name="${VER}" --build-number="${BNUM}"
+          APK_NAME="Reclip-v${VER}-android-signed.apk"
+          mkdir -p dist-android
+          cp build/app/outputs/flutter-apk/app-release.apk "dist-android/${APK_NAME}"
+          SHA=$(sha256sum "dist-android/${APK_NAME}" | awk '{print $1}')
+          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+          echo "apk_sha256=${SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Cleanup Keystore
+        if: always()
+        run: rm -f "${{ runner.temp }}/reclip-release.jks"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-release
+          path: dist-android/*
+
+  build-ios:
+    needs: resolve-meta
+    runs-on: macos-latest
+    outputs:
+      ipa_name: ${{ steps.build.outputs.ipa_name }}
+      ios_signed: ${{ steps.build.outputs.ios_signed }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - run: flutter pub get
+
+      - name: Build iOS IPA (Signed if secrets exist, otherwise Sideload Unsigned IPA)
+        id: build
+        env:
+          P12_B64: ${{ secrets.IOS_CERT_P12_BASE64 }}
+          P12_PASS: ${{ secrets.IOS_CERT_PASSWORD }}
+          PROFILE_B64: ${{ secrets.IOS_PROVISION_PROFILE_BASE64 }}
+        run: |
+          VER="${{ needs.resolve-meta.outputs.version_name }}"
+          BNUM="${{ needs.resolve-meta.outputs.build_number }}"
+          mkdir -p dist-ios
+
+          if [[ -n "$P12_B64" && -n "$PROFILE_B64" ]]; then
+            echo "Detected iOS signing secrets. Building signed IPA..."
+            KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+            KEYCHAIN_PASS=$(openssl rand -hex 16)
+            security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+
+            echo "$P12_B64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+            security import "$RUNNER_TEMP/cert.p12" -P "$P12_PASS" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+            security list-keychain -d user -s "$KEYCHAIN_PATH"
+
+            mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+            PROFILE_PATH="$HOME/Library/MobileDevice/Provisioning Profiles/reclip.mobileprovision"
+            echo "$PROFILE_B64" | base64 --decode > "$PROFILE_PATH"
+
+            flutter build ipa --release --build-name="${VER}" --build-number="${BNUM}"
+            IPA_NAME="Reclip-v${VER}-ios-signed.ipa"
+            cp build/ios/ipa/*.ipa "dist-ios/${IPA_NAME}"
+            echo "ios_signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No Apple Developer signing secrets found. Building free unsigned IPA (AltStore / SideStore / Sideloadly compatible)..."
+            flutter build ios --release --no-codesign --build-name="${VER}" --build-number="${BNUM}"
+            mkdir -p Payload
+            cp -R build/ios/iphoneos/Runner.app Payload/
+            IPA_NAME="Reclip-v${VER}-ios-unsigned.ipa"
+            zip -r -y "dist-ios/${IPA_NAME}" Payload
+            echo "ios_signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          echo "ipa_name=${IPA_NAME}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-release
+          path: dist-ios/*
+
+  publish-release:
+    needs: [resolve-meta, build-android, build-ios]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+
+      - name: Prepare Release Notes, version.json, and Checksums
+        shell: bash
+        run: |
+          VER="${{ needs.resolve-meta.outputs.version_name }}"
+          TAG="${{ needs.resolve-meta.outputs.tag_name }}"
+          BNUM="${{ needs.resolve-meta.outputs.build_number }}"
+          APK_NAME="${{ needs.build-android.outputs.apk_name }}"
+          APK_SHA="${{ needs.build-android.outputs.apk_sha256 }}"
+          IPA_NAME="${{ needs.build-ios.outputs.ipa_name }}"
+          IOS_SIGNED="${{ needs.build-ios.outputs.ios_signed }}"
+
+          mkdir -p final-assets
+          cp release-assets/android-release/* final-assets/
+          cp release-assets/ios-release/* final-assets/
+
+          (cd final-assets && sha256sum * > SHA256SUMS.txt)
+
+          NOTES="${{ inputs.release_notes }}"
+          if [[ -z "$NOTES" && -f CHANGELOG.md ]]; then
+            NOTES=$(awk -v ver="$VER" '
+              $0 ~ "^## \\[" ver "\\]" { found=1; next }
+              found && /^## \[/ { exit }
+              found { print }
+            ' CHANGELOG.md)
+          fi
+          if [[ -z "$NOTES" ]]; then
+            NOTES="Pembaruan Reclip versi ${VER} (build ${BNUM})."
+          fi
+
+          export VER BNUM APK_NAME APK_SHA IPA_NAME TAG NOTES IOS_SIGNED
+          python3 - <<'PYEOF'
+          import json, os, datetime
+          repo = os.environ["GITHUB_REPOSITORY"]
+          tag = os.environ["TAG"]
+          ver = os.environ["VER"]
+          bnum = int(os.environ["BNUM"])
+          apk_name = os.environ["APK_NAME"]
+          ipa_name = os.environ["IPA_NAME"]
+          apk_sha = os.environ["APK_SHA"]
+          notes = os.environ["NOTES"].strip()
+
+          version_meta = {
+              "versionName": ver,
+              "versionCode": bnum,
+              "apkName": apk_name,
+              "apkSha256": apk_sha,
+              "apkUrl": f"https://github.com/{repo}/releases/download/{tag}/{apk_name}",
+              "ipaName": ipa_name,
+              "ipaUrl": f"https://github.com/{repo}/releases/download/{tag}/{ipa_name}",
+              "releaseNotes": notes,
+              "publishedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+          }
+          with open("final-assets/version.json", "w") as f:
+              json.dump(version_meta, f, indent=2)
+
+          ios_note = (
+              "Signed IPA siap pasang."
+              if os.environ.get("IOS_SIGNED") == "true"
+              else "Unsigned IPA gratis — install/timpa update via **AltStore**, **SideStore**, **Sideloadly**, atau **TrollStore** dengan Bundle ID tetap `id.mfxnan.reclip`."
+          )
+
+          body = (
+              f"## Apa yang Baru di Reclip v{ver} (Build {bnum})\n\n"
+              f"{notes}\n\n"
+              "---\n\n"
+              "### Panduan Install & Timpa Update\n"
+              f"- **Android (`{apk_name}`):** Ditandatangani dengan keystore permanen `id.mfxnan.reclip` (`SHA-256` tersedia di `SHA256SUMS.txt`). Langsung install menimpa versi lama **tanpa perlu uninstall** (data klip & API key tetap aman), atau tekan **Cek Update** di dalam aplikasi.\n"
+              f"- **iOS (`{ipa_name}`):** {ios_note}\n"
+          )
+          with open("release_notes.md", "w") as f:
+              f.write(body)
+          PYEOF
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.resolve-meta.outputs.tag_name }}
+          name: Reclip ${{ needs.resolve-meta.outputs.tag_name }}
+          body_path: release_notes.md
+          generate_release_notes: true
+          files: final-assets/*
