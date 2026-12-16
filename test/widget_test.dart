@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:reclip/core/database/reclip_db.dart';
 import 'package:reclip/core/updater/ota_updater.dart';
 import 'package:reclip/main.dart';
 import 'package:reclip/services/ai/ai_client.dart';
@@ -19,6 +20,27 @@ void main() {
     expect(moments.length, 1);
     expect(moments.first.headline, 'Hook Bagus');
     expect(moments.first.durationSec, 45);
+  });
+
+  test('ClipRecord encodes and decodes transcript segments', () {
+    final jsonStr = ClipRecord.encodeSegments(const [
+      TranscriptSegment(startSec: 1.5, endSec: 4.0, text: 'Tes offline'),
+    ]);
+    final clip = ClipRecord(
+      sourceTitle: 'Demo',
+      sourcePath: '/tmp/a.mp4',
+      startSec: 0,
+      endSec: 35,
+      viralScore: 80,
+      headline: 'Judul',
+      caption: 'Cap',
+      hashtags: '#tag',
+      segmentsJson: jsonStr,
+      createdAt: '2026-12-16',
+    );
+    final decoded = clip.decodeSegments();
+    expect(decoded.length, 1);
+    expect(decoded.first.text, 'Tes offline');
   });
 
   test('FfmpegPipeline builds ASS subtitle and 9:16 filtergraph', () {

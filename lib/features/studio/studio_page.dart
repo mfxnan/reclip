@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../core/database/reclip_db.dart';
+import 'clip_preview_sheet.dart';
 
 class StudioPage extends StatefulWidget {
   const StudioPage({super.key});
@@ -33,6 +34,15 @@ class _StudioPageState extends State<StudioPage> {
       if (!mounted) return;
       setState(() => _loading = false);
     }
+  }
+
+  Future<void> _openPreview(ClipRecord clip) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ClipPreviewPage(clip: clip),
+      ),
+    );
+    await reload();
   }
 
   Future<void> _shareClip(ClipRecord clip) async {
@@ -111,63 +121,73 @@ class _StudioPageState extends State<StudioPage> {
           final clip = _clips[index];
           return Card(
             margin: const EdgeInsets.only(bottom: 12),
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Chip(
-                        label: Text('Viral ${clip.viralScore}/100'),
-                        visualDensity: VisualDensity.compact,
-                      ),
-                      const SizedBox(width: 8),
-                      Chip(
-                        label: Text('${clip.durationSec.round()}s • ${clip.framingMode}'),
-                        visualDensity: VisualDensity.compact,
-                      ),
-                      const Spacer(),
-                      IconButton(
-                        icon: const Icon(Icons.delete_outline),
-                        onPressed: () async {
-                          if (clip.id != null) {
-                            await ReclipDb.instance.deleteClip(clip.id!);
-                            await reload();
-                          }
-                        },
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    clip.headline,
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                  const SizedBox(height: 4),
-                  Text(clip.caption),
-                  const SizedBox(height: 4),
-                  Text(
-                    clip.hashtags,
-                    style: TextStyle(color: Theme.of(context).colorScheme.primary),
-                  ),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      FilledButton.icon(
-                        onPressed: () => _shareClip(clip),
-                        icon: const Icon(Icons.share),
-                        label: const Text('Share + Copy'),
-                      ),
-                      const SizedBox(width: 8),
-                      OutlinedButton.icon(
-                        onPressed: () => _scheduleClip(clip),
-                        icon: const Icon(Icons.schedule),
-                        label: const Text('Jadwalkan'),
-                      ),
-                    ],
-                  ),
-                ],
+            child: InkWell(
+              onTap: () => _openPreview(clip),
+              borderRadius: BorderRadius.circular(12),
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Chip(
+                          label: Text('Viral ${clip.viralScore}/100'),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        const SizedBox(width: 8),
+                        Chip(
+                          label: Text('${clip.durationSec.round()}s • ${clip.framingMode}'),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        const Spacer(),
+                        IconButton(
+                          icon: const Icon(Icons.delete_outline),
+                          onPressed: () async {
+                            if (clip.id != null) {
+                              await ReclipDb.instance.deleteClip(clip.id!);
+                              await reload();
+                            }
+                          },
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      clip.headline,
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                    const SizedBox(height: 4),
+                    Text(clip.caption),
+                    const SizedBox(height: 4),
+                    Text(
+                      clip.hashtags,
+                      style: TextStyle(color: Theme.of(context).colorScheme.primary),
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        FilledButton.icon(
+                          onPressed: () => _openPreview(clip),
+                          icon: const Icon(Icons.play_circle_outline),
+                          label: const Text('Preview & Edit'),
+                        ),
+                        FilledButton.tonalIcon(
+                          onPressed: () => _shareClip(clip),
+                          icon: const Icon(Icons.share),
+                          label: const Text('Share'),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: () => _scheduleClip(clip),
+                          icon: const Icon(Icons.schedule),
+                          label: const Text('Jadwalkan'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
             ),
           );

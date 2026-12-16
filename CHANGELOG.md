@@ -2,6 +2,14 @@
 
 Semua perubahan penting pada **Reclip** dicatat di sini dan otomatis ditampilkan pada GitHub Releases serta popup **Cek Update** di dalam aplikasi.
 
+## [0.2.0] - 2026-12-16
+### Pembaruan & Fitur Baru
+- **Ukuran APK Lebih Kecil (~75 MB):** Build Android kini dikhususkan untuk arsitektur `arm64-v8a` (`--target-platform android-arm64`) dengan tetap menjaga `versionCode` konsisten untuk timpa update tanpa uninstall.
+- **Transkripsi Offline (Tanpa Internet / Tanpa Kuota):** Menambahkan mesin **Sherpa-ONNX Whisper Tiny + Silero VAD** yang berjalan di background `Isolate` + downloader model on-demand di menu Pengaturan.
+- **Video Preview Player & Re-Render di Studio:** Putar hasil klip `9:16` langsung di dalam aplikasi dengan timeline scrubber, edit headline/caption/framing/subtitle, dan render ulang instan tanpa transkripsi ulang.
+- **Auto-Upload Sosmed Gratis:** Dukungan unggah langsung via **YouTube Data API v3** (Shorts), **Meta Graph API v26.0** (Facebook & Instagram Reels), dan **TikTok Content Posting API v2** (Draft/Inbox), plus fallback Share Sheet.
+- **Migrasi Database SQLite v2:** Data klip & jadwal lama tetap tersimpan aman saat menimpa update dari `v0.1.0` ke `v0.2.0`.
+
 ## [0.1.0] - 2026-12-16
 ### Fitur Baru
 - Inisialisasi aplikasi **Reclip** lintas platform (Android `.apk` & iOS `.ipa`) dengan ID permanen `id.mfxnan.reclip`.

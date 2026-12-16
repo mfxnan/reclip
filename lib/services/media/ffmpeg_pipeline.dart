@@ -128,6 +128,23 @@ class FfmpegPipeline {
     return outPath;
   }
 
+  static Future<String> extractMono16kWav(String videoPath) async {
+    final tmpDir = await getTemporaryDirectory();
+    final outPath = p.join(
+      tmpDir.path,
+      'audio_${DateTime.now().millisecondsSinceEpoch}.wav',
+    );
+    final cmd =
+        '-y -i "$videoPath" -vn -ac 1 -ar 16000 -c:a pcm_s16le -f wav "$outPath"';
+    final session = await FFmpegKit.execute(cmd);
+    final rc = await session.getReturnCode();
+    if (!ReturnCode.isSuccess(rc)) {
+      final logs = await session.getOutput();
+      throw Exception('Gagal ekstrak WAV 16kHz: $logs');
+    }
+    return outPath;
+  }
+
   static Future<String> renderClip({
     required String sourcePath,
     required double startSec,

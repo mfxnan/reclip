@@ -84,8 +84,8 @@ jobs:
         run: |
           VER="${{ needs.resolve-meta.outputs.version_name }}"
           BNUM="${{ needs.resolve-meta.outputs.build_number }}"
-          flutter build apk --release --build-name="${VER}" --build-number="${BNUM}"
-          APK_NAME="Reclip-v${VER}-android-signed.apk"
+          flutter build apk --release --target-platform android-arm64 --build-name="${VER}" --build-number="${BNUM}"
+          APK_NAME="Reclip-v${VER}-android-arm64-signed.apk"
           mkdir -p dist-android
           cp build/app/outputs/flutter-apk/app-release.apk "dist-android/${APK_NAME}"
           SHA=$(sha256sum "dist-android/${APK_NAME}" | awk '{print $1}')

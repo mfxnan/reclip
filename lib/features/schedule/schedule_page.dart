@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/database/reclip_db.dart';
+import '../../services/publisher/social_publisher.dart';
 
 class SchedulePage extends StatefulWidget {
   const SchedulePage({super.key});
@@ -12,6 +14,7 @@ class SchedulePage extends StatefulWidget {
 class _SchedulePageState extends State<SchedulePage> {
   List<ScheduleRecord> _items = [];
   bool _loading = true;
+  bool _publishing = false;
 
   @override
   void initState() {
@@ -30,6 +33,39 @@ class _SchedulePageState extends State<SchedulePage> {
     } catch (_) {
       if (!mounted) return;
       setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _publishItem(ScheduleRecord item) async {
+    if (item.id == null) return;
+    final clip = await ReclipDb.instance.getClip(item.clipId);
+    if (clip == null) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Klip untuk jadwal ini sudah dihapus.')),
+      );
+      return;
+    }
+
+    setState(() => _publishing = true);
+    try {
+      final res = await SocialPublisher.publishClip(
+        clip: clip,
+        platform: item.platform,
+      );
+      await ReclipDb.instance.updateScheduleResult(
+        id: item.id!,
+        status: res.success ? 'published' : 'failed',
+        publishedUrl: res.publishedUrl,
+        errorMessage: res.success ? null : res.message,
+      );
+      await reload();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(res.message)),
+      );
+    } finally {
+      if (mounted) setState(() => _publishing = false);
     }
   }
 
@@ -57,21 +93,41 @@ class _SchedulePageState extends State<SchedulePage> {
           final item = _items[index];
           return Card(
             child: ListTile(
-              leading: const Icon(Icons.event_available),
+              leading: Icon(
+                item.status == 'published'
+                    ? Icons.check_circle
+                    : item.status == 'failed'
+                        ? Icons.error_outline
+                        : Icons.schedule_send,
+                color: item.status == 'published'
+                    ? Colors.green
+                    : item.status == 'failed'
+                        ? Colors.redAccent
+                        : null,
+              ),
               title: Text('${item.platform.toUpperCase()} • Klip #${item.clipId}'),
-              subtitle: Text('Jadwal: ${item.scheduledAtIso}\nStatus: ${item.status}'),
+              subtitle: Text(
+                [
+                  'Jadwal: ${item.scheduledAtIso}',
+                  'Status: ${item.status}',
+                  if (item.errorMessage != null) 'Info: ${item.errorMessage}',
+                ].join('\n'),
+              ),
               isThreeLine: true,
-              trailing: item.status == 'queued'
-                  ? TextButton(
-                      onPressed: () async {
-                        if (item.id != null) {
-                          await ReclipDb.instance.updateScheduleStatus(item.id!, 'published');
-                          await reload();
-                        }
-                      },
-                      child: const Text('Tandai Terbit'),
+              trailing: item.status != 'published'
+                  ? FilledButton.tonal(
+                      onPressed: _publishing ? null : () => _publishItem(item),
+                      child: const Text('Publish'),
                     )
-                  : const Icon(Icons.check_circle, color: Colors.green),
+                  : item.publishedUrl != null
+                      ? IconButton(
+                          icon: const Icon(Icons.open_in_new),
+                          onPressed: () => launchUrl(
+                            Uri.parse(item.publishedUrl!),
+                            mode: LaunchMode.externalApplication,
+                          ),
+                        )
+                      : null,
             ),
           );
         },

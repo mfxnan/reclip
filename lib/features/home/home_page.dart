@@ -6,6 +6,7 @@ import '../../core/database/reclip_db.dart';
 import '../../core/updater/ota_updater.dart';
 import '../../services/ai/ai_client.dart';
 import '../../services/media/ffmpeg_pipeline.dart';
+import '../../services/speech/offline_whisper_service.dart';
 
 class HomePage extends StatefulWidget {
   final ReleaseInfo? availableUpdate;
@@ -25,6 +26,7 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   final _urlCtrl = TextEditingController();
+  String _speechEngine = 'groq'; // 'groq' | 'offline'
   String _aiProvider = 'gemini';
   String _framingMode = 'blur_bg';
   String _subtitlePreset = 'bold_pop';
@@ -66,11 +68,20 @@ class _HomePageState extends State<HomePage> {
     final groqKey = prefs.getString('groq_api_key')?.trim() ?? '';
     final geminiKey = prefs.getString('gemini_api_key')?.trim() ?? '';
 
-    if (groqKey.isEmpty) {
+    if (_speechEngine == 'groq' && groqKey.isEmpty) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Simpan Groq API Key (gratis) di Pengaturan untuk transkripsi Whisper.'),
+          content: Text('Simpan Groq API Key di Pengaturan atau ganti ke Whisper Offline.'),
+        ),
+      );
+      return;
+    }
+    if (_speechEngine == 'offline' && !await OfflineModelManager.isModelReady()) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Unduh Model Whisper Offline di tab Pengaturan terlebih dahulu.'),
         ),
       );
       return;
@@ -81,6 +92,13 @@ class _HomePageState extends State<HomePage> {
         const SnackBar(
           content: Text('Simpan Gemini API Key (gratis) di Pengaturan atau ganti ke Groq LLM.'),
         ),
+      );
+      return;
+    }
+    if (_aiProvider == 'groq' && groqKey.isEmpty) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Simpan Groq API Key di Pengaturan.')),
       );
       return;
     }
@@ -110,22 +128,43 @@ class _HomePageState extends State<HomePage> {
         title = sourceTitle ?? 'Video Lokal';
       }
 
-      if (!mounted) return;
-      setState(() {
-        _progress = 0.45;
-        _statusText = 'Mengekstrak audio 16kHz (FFmpeg)...';
-      });
-      final audioPath = await FfmpegPipeline.extractMono16kAudio(videoPath);
+      final List<TranscriptSegment> segments;
+      if (_speechEngine == 'offline') {
+        if (!mounted) return;
+        setState(() {
+          _progress = 0.45;
+          _statusText = 'Mengekstrak audio WAV 16kHz untuk Whisper offline...';
+        });
+        final wavPath = await FfmpegPipeline.extractMono16kWav(videoPath);
 
-      if (!mounted) return;
-      setState(() {
-        _progress = 0.6;
-        _statusText = 'Transkripsi ucapan via Groq Whisper Turbo...';
-      });
-      final segments = await AiClient.transcribeWithGroq(
-        audioPath: audioPath,
-        groqApiKey: groqKey,
-      );
+        if (!mounted) return;
+        setState(() {
+          _progress = 0.58;
+          _statusText = 'Transkripsi lokal (Silero VAD + Whisper Tiny)...';
+        });
+        segments = await OfflineWhisperService.transcribeWav(wavPath: wavPath);
+      } else {
+        if (!mounted) return;
+        setState(() {
+          _progress = 0.45;
+          _statusText = 'Mengekstrak audio 16kHz (FFmpeg)...';
+        });
+        final audioPath = await FfmpegPipeline.extractMono16kAudio(videoPath);
+
+        if (!mounted) return;
+        setState(() {
+          _progress = 0.6;
+          _statusText = 'Transkripsi ucapan via Groq Whisper Turbo...';
+        });
+        segments = await AiClient.transcribeWithGroq(
+          audioPath: audioPath,
+          groqApiKey: groqKey,
+        );
+      }
+
+      if (segments.isEmpty) {
+        throw Exception('Tidak ada ucapan yang berhasil dikenali dari audio.');
+      }
 
       if (!mounted) return;
       setState(() {
@@ -142,6 +181,7 @@ class _HomePageState extends State<HomePage> {
         throw Exception('AI tidak menemukan segmen utuh 30–89 detik pada video ini.');
       }
 
+      final segmentsJson = ClipRecord.encodeSegments(segments);
       for (var i = 0; i < moments.length; i++) {
         final m = moments[i];
         if (!mounted) return;
@@ -172,6 +212,7 @@ class _HomePageState extends State<HomePage> {
             hashtags: m.hashtags,
             framingMode: _framingMode,
             subtitlePreset: _subtitlePreset,
+            segmentsJson: segmentsJson,
             renderedPath: outPath,
             status: 'rendered',
             createdAt: DateTime.now().toIso8601String(),
@@ -232,6 +273,27 @@ class _HomePageState extends State<HomePage> {
                     border: OutlineInputBorder(),
                     prefixIcon: Icon(Icons.link),
                   ),
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  initialValue: _speechEngine,
+                  decoration: const InputDecoration(
+                    labelText: 'Mesin Transkripsi (Speech-to-Text)',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: const [
+                    DropdownMenuItem(
+                      value: 'groq',
+                      child: Text('Groq Whisper Turbo (Online Gratis)'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'offline',
+                      child: Text('Whisper Tiny Offline (Tanpa Internet)'),
+                    ),
+                  ],
+                  onChanged: _isRunning
+                      ? null
+                      : (v) => setState(() => _speechEngine = v ?? 'groq'),
                 ),
                 const SizedBox(height: 12),
                 Row(

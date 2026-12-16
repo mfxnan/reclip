@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/updater/ota_updater.dart';
+import '../../services/speech/offline_whisper_service.dart';
 
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key});
@@ -18,9 +19,21 @@ class SettingsPage extends StatefulWidget {
 class _SettingsPageState extends State<SettingsPage> {
   final _groqCtrl = TextEditingController();
   final _geminiCtrl = TextEditingController();
+  final _ytTokenCtrl = TextEditingController();
+  final _fbPageIdCtrl = TextEditingController();
+  final _fbTokenCtrl = TextEditingController();
+  final _igUserIdCtrl = TextEditingController();
+  final _igTokenCtrl = TextEditingController();
+  final _ttTokenCtrl = TextEditingController();
+
   PackageInfo? _pkg;
   bool _checkingUpdate = false;
   double? _downloadProgress;
+
+  bool _modelReady = false;
+  int _modelBytes = 0;
+  bool _downloadingModel = false;
+  ModelDownloadProgress? _modelProgress;
 
   @override
   void initState() {
@@ -31,11 +44,21 @@ class _SettingsPageState extends State<SettingsPage> {
   Future<void> _load() async {
     final prefs = await SharedPreferences.getInstance();
     final pkg = await OtaUpdater.getInstalledPackageInfo();
+    final modelReady = await OfflineModelManager.isModelReady();
+    final modelBytes = await OfflineModelManager.getTotalModelBytes();
     if (!mounted) return;
     setState(() {
       _groqCtrl.text = prefs.getString('groq_api_key') ?? '';
       _geminiCtrl.text = prefs.getString('gemini_api_key') ?? '';
+      _ytTokenCtrl.text = prefs.getString('yt_access_token') ?? '';
+      _fbPageIdCtrl.text = prefs.getString('fb_page_id') ?? '';
+      _fbTokenCtrl.text = prefs.getString('fb_page_token') ?? '';
+      _igUserIdCtrl.text = prefs.getString('ig_user_id') ?? '';
+      _igTokenCtrl.text = prefs.getString('ig_access_token') ?? '';
+      _ttTokenCtrl.text = prefs.getString('tt_access_token') ?? '';
       _pkg = pkg;
+      _modelReady = modelReady;
+      _modelBytes = modelBytes;
     });
   }
 
@@ -43,10 +66,56 @@ class _SettingsPageState extends State<SettingsPage> {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('groq_api_key', _groqCtrl.text.trim());
     await prefs.setString('gemini_api_key', _geminiCtrl.text.trim());
+    await prefs.setString('yt_access_token', _ytTokenCtrl.text.trim());
+    await prefs.setString('fb_page_id', _fbPageIdCtrl.text.trim());
+    await prefs.setString('fb_page_token', _fbTokenCtrl.text.trim());
+    await prefs.setString('ig_user_id', _igUserIdCtrl.text.trim());
+    await prefs.setString('ig_access_token', _igTokenCtrl.text.trim());
+    await prefs.setString('tt_access_token', _ttTokenCtrl.text.trim());
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('API Key tersimpan di perangkat.')),
+      const SnackBar(content: Text('Semua API Key & Token tersimpan aman di perangkat.')),
     );
+  }
+
+  Future<void> _downloadOfflineModel() async {
+    setState(() {
+      _downloadingModel = true;
+      _modelProgress = null;
+    });
+    try {
+      await OfflineModelManager.downloadModels(
+        onProgress: (p) {
+          if (mounted) setState(() => _modelProgress = p);
+        },
+      );
+      final ready = await OfflineModelManager.isModelReady();
+      final bytes = await OfflineModelManager.getTotalModelBytes();
+      if (!mounted) return;
+      setState(() {
+        _modelReady = ready;
+        _modelBytes = bytes;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Model Whisper Offline siap digunakan!')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal unduh model: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _downloadingModel = false);
+    }
+  }
+
+  Future<void> _deleteOfflineModel() async {
+    await OfflineModelManager.deleteModels();
+    if (!mounted) return;
+    setState(() {
+      _modelReady = false;
+      _modelBytes = 0;
+    });
   }
 
   Future<void> _checkUpdates() async {
@@ -87,6 +156,12 @@ class _SettingsPageState extends State<SettingsPage> {
   void dispose() {
     _groqCtrl.dispose();
     _geminiCtrl.dispose();
+    _ytTokenCtrl.dispose();
+    _fbPageIdCtrl.dispose();
+    _fbTokenCtrl.dispose();
+    _igUserIdCtrl.dispose();
+    _igTokenCtrl.dispose();
+    _ttTokenCtrl.dispose();
     super.dispose();
   }
 
@@ -95,6 +170,7 @@ class _SettingsPageState extends State<SettingsPage> {
     final versionText = _pkg == null
         ? 'Memuat...'
         : 'v${_pkg!.version} (build ${_pkg!.buildNumber}) • ${_pkg!.packageName}';
+    final modelMb = (_modelBytes / (1024 * 1024)).toStringAsFixed(1);
 
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -124,11 +200,118 @@ class _SettingsPageState extends State<SettingsPage> {
                     border: OutlineInputBorder(),
                   ),
                 ),
-                const SizedBox(height: 12),
-                FilledButton.icon(
-                  onPressed: _saveKeys,
-                  icon: const Icon(Icons.save),
-                  label: const Text('Simpan API Key'),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Card(
+          child: ExpansionTile(
+            title: const Text('Token Publikasi Sosmed (Opsional)'),
+            subtitle: const Text('YouTube v3, Meta FB/IG Graph v26, TikTok v2'),
+            childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            children: [
+              TextField(
+                controller: _ytTokenCtrl,
+                obscureText: true,
+                decoration: const InputDecoration(
+                  labelText: 'YouTube OAuth Access Token',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: _fbPageIdCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Facebook Page ID',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: _fbTokenCtrl,
+                obscureText: true,
+                decoration: const InputDecoration(
+                  labelText: 'Facebook Page Access Token',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: _igUserIdCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Instagram Business User ID',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: _igTokenCtrl,
+                obscureText: true,
+                decoration: const InputDecoration(
+                  labelText: 'Instagram Graph Access Token',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: _ttTokenCtrl,
+                obscureText: true,
+                decoration: const InputDecoration(
+                  labelText: 'TikTok OAuth Access Token',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 8),
+        FilledButton.icon(
+          onPressed: _saveKeys,
+          icon: const Icon(Icons.save),
+          label: const Text('Simpan Semua Key & Token'),
+        ),
+        const SizedBox(height: 12),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Whisper Offline (Sherpa-ONNX + Silero VAD)',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  _modelReady
+                      ? 'Status: Siap offline ($modelMb MB tersimpan).'
+                      : 'Status: Belum diunduh (~110 MB, 100% gratis tanpa kuota).',
+                ),
+                if (_downloadingModel && _modelProgress != null) ...[
+                  const SizedBox(height: 8),
+                  LinearProgressIndicator(value: _modelProgress!.overallProgress),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Mengunduh ${_modelProgress!.fileName} (${(_modelProgress!.overallProgress * 100).round()}%)',
+                  ),
+                ],
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    FilledButton.tonalIcon(
+                      onPressed: _downloadingModel ? null : _downloadOfflineModel,
+                      icon: const Icon(Icons.download),
+                      label: Text(_modelReady ? 'Periksa / Lengkapi' : 'Unduh Model Offline'),
+                    ),
+                    if (_modelReady) ...[
+                      const SizedBox(width: 8),
+                      TextButton(
+                        onPressed: _downloadingModel ? null : _deleteOfflineModel,
+                        child: const Text('Hapus'),
+                      ),
+                    ],
+                  ],
                 ),
               ],
             ),

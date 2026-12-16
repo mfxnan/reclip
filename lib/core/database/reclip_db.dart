@@ -1,5 +1,9 @@
+import 'dart:convert';
+
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
+
+import '../../services/ai/ai_client.dart';
 
 class ClipRecord {
   final int? id;
@@ -13,6 +17,7 @@ class ClipRecord {
   final String hashtags;
   final String framingMode; // 'blur_bg' | 'smart_crop'
   final String subtitlePreset; // 'bold_pop' | 'classic' | 'minimal'
+  final String segmentsJson;
   final String? renderedPath;
   final String status; // 'draft' | 'rendered' | 'scheduled' | 'published'
   final String createdAt;
@@ -29,12 +34,37 @@ class ClipRecord {
     required this.hashtags,
     this.framingMode = 'blur_bg',
     this.subtitlePreset = 'bold_pop',
+    this.segmentsJson = '[]',
     this.renderedPath,
     this.status = 'draft',
     required this.createdAt,
   });
 
   double get durationSec => endSec - startSec;
+
+  List<TranscriptSegment> decodeSegments() {
+    try {
+      final raw = jsonDecode(segmentsJson) as List<dynamic>;
+      return raw
+          .cast<Map<String, dynamic>>()
+          .map(
+            (m) => TranscriptSegment(
+              startSec: (m['start_sec'] as num?)?.toDouble() ?? 0,
+              endSec: (m['end_sec'] as num?)?.toDouble() ?? 0,
+              text: m['text'] as String? ?? '',
+            ),
+          )
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  static String encodeSegments(List<TranscriptSegment> segments) => jsonEncode(
+        segments
+            .map((s) => {'start_sec': s.startSec, 'end_sec': s.endSec, 'text': s.text})
+            .toList(),
+      );
 
   Map<String, Object?> toMap() => {
         if (id != null) 'id': id,
@@ -48,6 +78,7 @@ class ClipRecord {
         'hashtags': hashtags,
         'framing_mode': framingMode,
         'subtitle_preset': subtitlePreset,
+        'segments_json': segmentsJson,
         'rendered_path': renderedPath,
         'status': status,
         'created_at': createdAt,
@@ -65,6 +96,7 @@ class ClipRecord {
         hashtags: map['hashtags'] as String? ?? '',
         framingMode: map['framing_mode'] as String? ?? 'blur_bg',
         subtitlePreset: map['subtitle_preset'] as String? ?? 'bold_pop',
+        segmentsJson: map['segments_json'] as String? ?? '[]',
         renderedPath: map['rendered_path'] as String?,
         status: map['status'] as String? ?? 'draft',
         createdAt: map['created_at'] as String? ?? '',
@@ -74,10 +106,12 @@ class ClipRecord {
     int? id,
     String? framingMode,
     String? subtitlePreset,
+    String? segmentsJson,
     String? renderedPath,
     String? status,
     String? headline,
     String? caption,
+    String? hashtags,
   }) =>
       ClipRecord(
         id: id ?? this.id,
@@ -88,9 +122,10 @@ class ClipRecord {
         viralScore: viralScore,
         headline: headline ?? this.headline,
         caption: caption ?? this.caption,
-        hashtags: hashtags,
+        hashtags: hashtags ?? this.hashtags,
         framingMode: framingMode ?? this.framingMode,
         subtitlePreset: subtitlePreset ?? this.subtitlePreset,
+        segmentsJson: segmentsJson ?? this.segmentsJson,
         renderedPath: renderedPath ?? this.renderedPath,
         status: status ?? this.status,
         createdAt: createdAt,
@@ -103,6 +138,8 @@ class ScheduleRecord {
   final String platform; // 'youtube' | 'tiktok' | 'instagram' | 'facebook'
   final String scheduledAtIso;
   final String status; // 'queued' | 'published' | 'failed'
+  final String? publishedUrl;
+  final String? errorMessage;
 
   const ScheduleRecord({
     this.id,
@@ -110,6 +147,8 @@ class ScheduleRecord {
     required this.platform,
     required this.scheduledAtIso,
     this.status = 'queued',
+    this.publishedUrl,
+    this.errorMessage,
   });
 
   Map<String, Object?> toMap() => {
@@ -118,6 +157,8 @@ class ScheduleRecord {
         'platform': platform,
         'scheduled_at': scheduledAtIso,
         'status': status,
+        'published_url': publishedUrl,
+        'error_message': errorMessage,
       };
 
   factory ScheduleRecord.fromMap(Map<String, Object?> map) => ScheduleRecord(
@@ -126,6 +167,8 @@ class ScheduleRecord {
         platform: map['platform'] as String? ?? 'tiktok',
         scheduledAtIso: map['scheduled_at'] as String? ?? '',
         status: map['status'] as String? ?? 'queued',
+        publishedUrl: map['published_url'] as String?,
+        errorMessage: map['error_message'] as String?,
       );
 }
 
@@ -140,7 +183,7 @@ class ReclipDb {
     final fullPath = p.join(dbPath, 'reclip.db');
     _db = await openDatabase(
       fullPath,
-      version: 1,
+      version: 2,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE clips (
@@ -155,6 +198,7 @@ class ReclipDb {
             hashtags TEXT NOT NULL,
             framing_mode TEXT NOT NULL,
             subtitle_preset TEXT NOT NULL,
+            segments_json TEXT NOT NULL DEFAULT '[]',
             rendered_path TEXT,
             status TEXT NOT NULL,
             created_at TEXT NOT NULL
@@ -166,9 +210,20 @@ class ReclipDb {
             clip_id INTEGER NOT NULL,
             platform TEXT NOT NULL,
             scheduled_at TEXT NOT NULL,
-            status TEXT NOT NULL
+            status TEXT NOT NULL,
+            published_url TEXT,
+            error_message TEXT
           )
         ''');
+      },
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) {
+          await db.execute(
+            "ALTER TABLE clips ADD COLUMN segments_json TEXT NOT NULL DEFAULT '[]'",
+          );
+          await db.execute('ALTER TABLE schedules ADD COLUMN published_url TEXT');
+          await db.execute('ALTER TABLE schedules ADD COLUMN error_message TEXT');
+        }
       },
     );
     return _db!;
@@ -177,6 +232,13 @@ class ReclipDb {
   Future<int> insertClip(ClipRecord clip) async {
     final db = await database;
     return db.insert('clips', clip.toMap());
+  }
+
+  Future<ClipRecord?> getClip(int id) async {
+    final db = await database;
+    final rows = await db.query('clips', where: 'id = ?', whereArgs: [id], limit: 1);
+    if (rows.isEmpty) return null;
+    return ClipRecord.fromMap(rows.first);
   }
 
   Future<List<ClipRecord>> listClips() async {
@@ -208,11 +270,20 @@ class ReclipDb {
     return rows.map(ScheduleRecord.fromMap).toList();
   }
 
-  Future<void> updateScheduleStatus(int id, String status) async {
+  Future<void> updateScheduleResult({
+    required int id,
+    required String status,
+    String? publishedUrl,
+    String? errorMessage,
+  }) async {
     final db = await database;
     await db.update(
       'schedules',
-      {'status': status},
+      {
+        'status': status,
+        'published_url': publishedUrl,
+        'error_message': errorMessage,
+      },
       where: 'id = ?',
       whereArgs: [id],
     );
