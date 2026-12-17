@@ -12,6 +12,15 @@ import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
 import '../ai/ai_client.dart';
 
+enum SocialVideoPlatform {
+  youtube,
+  instagram,
+  facebook,
+  threads,
+  direct,
+  unknown,
+}
+
 class YouTubeSearchItem {
   final String id;
   final String title;
@@ -512,6 +521,457 @@ class FfmpegPipeline {
       }
     } catch (_) {}
     return 'YouTube_$videoId';
+  }
+
+  static Future<({String title, String filePath})> downloadVideo(
+    String url, {
+    void Function(double progress)? onProgress,
+  }) async {
+    final cleanUrl = url.trim();
+    final platform = detectVideoPlatform(cleanUrl);
+    switch (platform) {
+      case SocialVideoPlatform.youtube:
+        return downloadYouTubeVideo(cleanUrl, onProgress: onProgress);
+      case SocialVideoPlatform.instagram:
+      case SocialVideoPlatform.facebook:
+      case SocialVideoPlatform.threads:
+        return _downloadMetaVideo(cleanUrl, platform: platform, onProgress: onProgress);
+      case SocialVideoPlatform.direct:
+        return _downloadDirectVideo(cleanUrl, onProgress: onProgress);
+      case SocialVideoPlatform.unknown:
+        throw Exception(
+          'Link tidak dikenali. Gunakan link YouTube, Instagram, Facebook, Threads, atau URL MP4 langsung.',
+        );
+    }
+  }
+
+  static SocialVideoPlatform detectVideoPlatform(String url) {
+    final lower = url.trim().toLowerCase();
+    final uri = Uri.tryParse(url.trim());
+    final host = uri?.host.toLowerCase() ?? '';
+
+    if (host.contains('youtube.com') ||
+        host.contains('youtu.be') ||
+        RegExp(r'^[a-zA-Z0-9_-]{11}$').hasMatch(url.trim())) {
+      return SocialVideoPlatform.youtube;
+    }
+    if (host.contains('instagram.com') || host.contains('instagr.am')) {
+      return SocialVideoPlatform.instagram;
+    }
+    if (host.contains('threads.net') || host.contains('threads.com')) {
+      return SocialVideoPlatform.threads;
+    }
+    if (host.contains('facebook.com') ||
+        host.contains('fb.watch') ||
+        host.contains('fb.com')) {
+      return SocialVideoPlatform.facebook;
+    }
+    if (lower.startsWith('http://') || lower.startsWith('https://')) {
+      final path = uri?.path.toLowerCase() ?? '';
+      if (path.endsWith('.mp4') ||
+          path.endsWith('.mov') ||
+          path.endsWith('.m4v') ||
+          path.endsWith('.mkv') ||
+          path.endsWith('.webm')) {
+        return SocialVideoPlatform.direct;
+      }
+    }
+    return SocialVideoPlatform.unknown;
+  }
+
+  static String platformLabel(SocialVideoPlatform platform) {
+    switch (platform) {
+      case SocialVideoPlatform.youtube:
+        return 'YouTube';
+      case SocialVideoPlatform.instagram:
+        return 'Instagram';
+      case SocialVideoPlatform.facebook:
+        return 'Facebook';
+      case SocialVideoPlatform.threads:
+        return 'Threads';
+      case SocialVideoPlatform.direct:
+        return 'Direct Video';
+      case SocialVideoPlatform.unknown:
+        return 'Link Video';
+    }
+  }
+
+  static const _browserUa =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+  static const _metaNavHeaders = {
+    'User-Agent': _browserUa,
+    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+    'Accept-Language': 'id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7',
+    'Sec-Fetch-Dest': 'document',
+    'Sec-Fetch-Mode': 'navigate',
+    'Sec-Fetch-Site': 'none',
+    'Sec-Fetch-User': '?1',
+  };
+
+  static Future<({String title, String filePath})> _downloadMetaVideo(
+    String url, {
+    required SocialVideoPlatform platform,
+    void Function(double progress)? onProgress,
+  }) async {
+    final appDir = await getApplicationDocumentsDirectory();
+    final srcDir = Directory(p.join(appDir.path, 'sources'));
+    if (!await srcDir.exists()) await srcDir.create(recursive: true);
+
+    onProgress?.call(0.1);
+    Object? dartError;
+
+    // 1. Cross-platform native Dart Meta extractor (works on iOS & Android)
+    try {
+      final extracted = await _extractMetaStream(url, platform);
+      if (extracted != null) {
+        onProgress?.call(0.25);
+        final prefix = platform.name;
+        final outPath = p.join(
+          srcDir.path,
+          '${prefix}_${DateTime.now().millisecondsSinceEpoch}.mp4',
+        );
+        await _downloadFileUrl(
+          extracted.videoUrl,
+          outPath,
+          onProgress: (prog) => onProgress?.call(0.25 + prog * 0.75),
+        );
+        if (await File(outPath).exists() && await File(outPath).length() > 1024) {
+          onProgress?.call(1.0);
+          return (title: extracted.title, filePath: outPath);
+        }
+      }
+    } catch (e) {
+      dartError = e;
+    }
+
+    // 2. Android yt-dlp fallback (handles edge-case Facebook/Instagram formats or DASH muxing)
+    if (!kIsWeb && Platform.isAndroid) {
+      try {
+        onProgress?.call(0.2);
+        final normalizedUrl = platform == SocialVideoPlatform.threads
+            ? url.replaceFirst('threads.com', 'threads.net')
+            : url;
+        final res = await _ytdlpChannel.invokeMapMethod<String, dynamic>(
+          'download',
+          {'url': normalizedUrl, 'outDir': srcDir.path},
+        );
+        final path = res?['filePath'] as String?;
+        if (path != null && await File(path).exists()) {
+          onProgress?.call(1.0);
+          return (title: '${platformLabel(platform)} Video', filePath: path);
+        }
+      } catch (e) {
+        dartError = '${dartError ?? ""} | yt-dlp: $e';
+      }
+    }
+
+    throw Exception(
+      'Gagal mengunduh video ${platformLabel(platform)}. '
+      'Pastikan postingan bersifat publik (bukan akun privat/login-only). '
+      '${dartError != null ? "Detail: $dartError" : ""}',
+    );
+  }
+
+  static Future<({String title, String filePath})> _downloadDirectVideo(
+    String url, {
+    void Function(double progress)? onProgress,
+  }) async {
+    final appDir = await getApplicationDocumentsDirectory();
+    final srcDir = Directory(p.join(appDir.path, 'sources'));
+    if (!await srcDir.exists()) await srcDir.create(recursive: true);
+
+    final uri = Uri.parse(url);
+    final rawName = uri.pathSegments.isNotEmpty ? uri.pathSegments.last : 'video.mp4';
+    final outPath = p.join(
+      srcDir.path,
+      'direct_${DateTime.now().millisecondsSinceEpoch}.mp4',
+    );
+    await _downloadFileUrl(url, outPath, onProgress: onProgress);
+    return (title: rawName, filePath: outPath);
+  }
+
+  static Future<({String videoUrl, String title})?> _extractMetaStream(
+    String url,
+    SocialVideoPlatform platform,
+  ) async {
+    final candidates = <String>[url];
+
+    // Normalize Threads domains (.com <-> .net) and Facebook Reel watch fallback
+    if (platform == SocialVideoPlatform.threads) {
+      if (url.contains('threads.net')) {
+        candidates.add(url.replaceFirst('threads.net', 'threads.com'));
+      } else if (url.contains('threads.com')) {
+        candidates.add(url.replaceFirst('threads.com', 'threads.net'));
+      }
+    } else if (platform == SocialVideoPlatform.facebook) {
+      final reelMatch = RegExp(r'/reel/(\d+)').firstMatch(url);
+      if (reelMatch != null) {
+        candidates.add('https://m.facebook.com/watch/?v=${reelMatch.group(1)}&_rdr');
+      }
+    }
+
+    for (final candidate in candidates) {
+      final page = await _getWithRedirects(candidate, headers: _metaNavHeaders);
+      final info = extractMetaVideoInfo(page.body, platform: platform);
+      if (info != null) {
+        return info;
+      }
+
+      // Instagram GraphQL fallback using session csrftoken + LSD if SSR HTML lacks video_versions
+      if (platform == SocialVideoPlatform.instagram) {
+        final gqlInfo = await _tryInstagramGraphQl(page.finalUrl, page.body, page.cookies);
+        if (gqlInfo != null) return gqlInfo;
+      }
+    }
+    return null;
+  }
+
+  static Future<({String body, String finalUrl, Map<String, String> cookies})> _getWithRedirects(
+    String url, {
+    required Map<String, String> headers,
+    int maxHops = 5,
+  }) async {
+    final client = http.Client();
+    final cookies = <String, String>{};
+    var current = Uri.parse(url);
+    try {
+      for (var hop = 0; hop < maxHops; hop++) {
+        final req = http.Request('GET', current)
+          ..followRedirects = false
+          ..headers.addAll(headers);
+        if (cookies.isNotEmpty) {
+          req.headers['Cookie'] = cookies.entries.map((e) => '${e.key}=${e.value}').join('; ');
+        }
+        final streamed = await client.send(req).timeout(const Duration(seconds: 15));
+        final setCookie = streamed.headers['set-cookie'];
+        if (setCookie != null) {
+          for (final match in RegExp(r'(?:^|, )([A-Za-z0-9_.-]+)=([^;,\s]+)').allMatches(setCookie)) {
+            cookies[match.group(1)!] = match.group(2)!;
+          }
+        }
+        if (streamed.statusCode >= 300 &&
+            streamed.statusCode < 400 &&
+            streamed.headers['location'] != null) {
+          await streamed.stream.drain<void>();
+          current = current.resolve(streamed.headers['location']!);
+          continue;
+        }
+        final body = await streamed.stream.bytesToString();
+        return (body: body, finalUrl: current.toString(), cookies: cookies);
+      }
+      throw Exception('Terlalu banyak redirect pada URL');
+    } finally {
+      client.close();
+    }
+  }
+
+  static Future<({String videoUrl, String title})?> _tryInstagramGraphQl(
+    String pageUrl,
+    String pageHtml,
+    Map<String, String> cookies,
+  ) async {
+    final scMatch = RegExp(r'/(?:reel|reels|p|tv)/([A-Za-z0-9_-]+)').firstMatch(pageUrl);
+    if (scMatch == null) return null;
+    final shortcode = scMatch.group(1)!;
+    final mediaId = _instagramShortcodeToPk(shortcode);
+    if (mediaId == null) return null;
+
+    final lsdMatch = RegExp(r'"LSD",\[\],\{"token":"([^"]+)"').firstMatch(pageHtml);
+    final lsd = lsdMatch?.group(1) ?? '';
+    final csrf = cookies['csrftoken'] ?? '';
+    if (lsd.isEmpty && csrf.isEmpty) return null;
+
+    final headers = <String, String>{
+      'User-Agent': _browserUa,
+      'Accept': '*/*',
+      'Content-Type': 'application/x-www-form-urlencoded',
+      'X-IG-App-ID': '936619743392459',
+      'X-ASBD-ID': '359341',
+      if (csrf.isNotEmpty) 'X-CSRFToken': csrf,
+      if (lsd.isNotEmpty) 'X-FB-LSD': lsd,
+      'X-FB-Friendly-Name': 'PolarisLoggedOutDesktopWWWPostRootContentQuery',
+      'X-Requested-With': 'XMLHttpRequest',
+      'Origin': 'https://www.instagram.com',
+      'Referer': pageUrl,
+      'Sec-Fetch-Dest': 'empty',
+      'Sec-Fetch-Mode': 'cors',
+      'Sec-Fetch-Site': 'same-origin',
+      if (cookies.isNotEmpty)
+        'Cookie': cookies.entries.map((e) => '${e.key}=${e.value}').join('; '),
+    };
+
+    final resp = await http
+        .post(
+          Uri.parse('https://www.instagram.com/api/graphql'),
+          headers: headers,
+          body: {
+            if (lsd.isNotEmpty) 'lsd': lsd,
+            'fb_api_caller_class': 'RelayModern',
+            'fb_api_req_friendly_name': 'PolarisLoggedOutDesktopWWWPostRootContentQuery',
+            'server_timestamps': 'true',
+            'variables': jsonEncode({'media_id': mediaId}),
+            'doc_id': '27130156389949648',
+          },
+        )
+        .timeout(const Duration(seconds: 15));
+
+    if (resp.statusCode != 200) return null;
+    return extractMetaVideoInfo(resp.body, platform: SocialVideoPlatform.instagram);
+  }
+
+  static String? _instagramShortcodeToPk(String shortcode) {
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    var trimmed = shortcode;
+    if (trimmed.length > 28) {
+      trimmed = trimmed.substring(0, trimmed.length - 28);
+    }
+    if (trimmed.isEmpty) return null;
+    var pk = BigInt.zero;
+    final base = BigInt.from(64);
+    for (var i = 0; i < trimmed.length; i++) {
+      final idx = alphabet.indexOf(trimmed[i]);
+      if (idx == -1) return null;
+      pk = pk * base + BigInt.from(idx);
+    }
+    return pk.toString();
+  }
+
+  /// Extracts the highest-priority downloadable MP4 URL and clean title from Meta SSR HTML or JSON.
+  static ({String videoUrl, String title})? extractMetaVideoInfo(
+    String raw, {
+    required SocialVideoPlatform platform,
+  }) {
+    String? candidateUrl;
+
+    // Ordered patterns: HD Facebook fields, progressive URLs, IG/Threads video_versions, legacy video_url, og:video
+    final patterns = <RegExp>[
+      RegExp(r'"browser_native_hd_url"\s*:\s*"([^"]+)"'),
+      RegExp(r'"playable_url_quality_hd"\s*:\s*"([^"]+)"'),
+      RegExp(r'"progressive_url"\s*:\s*"([^"]+)"'),
+      RegExp(r'"video_versions"\s*:\s*\[\s*\{[^}]*?"url"\s*:\s*"([^"]+)"'),
+      RegExp(r'"browser_native_sd_url"\s*:\s*"([^"]+)"'),
+      RegExp(r'"playable_url"\s*:\s*"([^"]+)"'),
+      RegExp(r'"video_url"\s*:\s*"([^"]+)"'),
+      RegExp(r'property=["\x27]og:video(?::secure_url)?["\x27][^>]*content=["\x27]([^"\x27]+)["\x27]'),
+    ];
+
+    for (final rx in patterns) {
+      for (final m in rx.allMatches(raw)) {
+        final rawCapture = m.group(1);
+        if (rawCapture == null || rawCapture.isEmpty) continue;
+        final decoded = _decodeMetaEscapedUrl(rawCapture);
+        if (_isValidMetaMediaUrl(decoded)) {
+          candidateUrl = decoded;
+          break;
+        }
+      }
+      if (candidateUrl != null) break;
+    }
+
+    // Fallback scan for direct fbcdn/cdninstagram MP4 URLs (excluding static UI assets)
+    if (candidateUrl == null) {
+      final unescaped = raw
+          .replaceAll(r'\/', '/')
+          .replaceAll(r'\u0026', '&')
+          .replaceAll('&amp;', '&');
+      final fallbackRx = RegExp(
+        r'https://[^\s"\x27<>\\]+?\.(?:fbcdn\.net|cdninstagram\.com)[^\s"\x27<>\\]+?\.mp4[^\s"\x27<>\\]*',
+      );
+      for (final m in fallbackRx.allMatches(unescaped)) {
+        final url = m.group(0)!;
+        if (_isValidMetaMediaUrl(url)) {
+          candidateUrl = url;
+          break;
+        }
+      }
+    }
+
+    if (candidateUrl == null) return null;
+
+    final title = _extractMetaTitle(raw, platform);
+    return (videoUrl: candidateUrl, title: title);
+  }
+
+  static bool _isValidMetaMediaUrl(String url) {
+    if (!url.startsWith('https://') && !url.startsWith('http://')) return false;
+    final lower = url.toLowerCase();
+    // Skip Meta static JS/CSS/animation placeholder assets like static.cdninstagram.com/rsrc.php/...mp4
+    if (lower.contains('/rsrc.php/')) return false;
+    return true;
+  }
+
+  static String _decodeMetaEscapedUrl(String raw) {
+    try {
+      final decoded = jsonDecode('"$raw"');
+      if (decoded is String) {
+        return decoded.replaceAll('&amp;', '&').trim();
+      }
+    } catch (_) {}
+    return raw
+        .replaceAll(r'\/', '/')
+        .replaceAll(r'\u0026', '&')
+        .replaceAll(r'\u0025', '%')
+        .replaceAll('&amp;', '&')
+        .trim();
+  }
+
+  static String _extractMetaTitle(String raw, SocialVideoPlatform platform) {
+    final ogTitle = RegExp(
+      r'property=["\x27]og:(?:title|description)["\x27][^>]*content=["\x27]([^"\x27]+)["\x27]',
+    ).firstMatch(raw)?.group(1);
+    final htmlTitle = RegExp(r'<title[^>]*>([^<]+)</title>').firstMatch(raw)?.group(1);
+    final jsonCaption = RegExp(r'"caption"\s*:\s*\{\s*"text"\s*:\s*"([^"]{3,140})')
+        .firstMatch(raw)
+        ?.group(1);
+
+    for (final candidate in [jsonCaption, ogTitle, htmlTitle]) {
+      if (candidate == null) continue;
+      final cleaned = _unescapeHtmlBasic(candidate).replaceAll(RegExp(r'\s+'), ' ').trim();
+      if (cleaned.isEmpty) continue;
+      final lower = cleaned.toLowerCase();
+      if (lower == 'instagram' ||
+          lower == 'facebook' ||
+          lower == 'threads' ||
+          lower == 'log in or sign up to view') {
+        continue;
+      }
+      return cleaned.length > 90 ? '${cleaned.substring(0, 87)}...' : cleaned;
+    }
+    return '${platformLabel(platform)} Video';
+  }
+
+  static String _unescapeHtmlBasic(String input) {
+    return input
+        .replaceAll('&amp;', '&')
+        .replaceAll('&quot;', '"')
+        .replaceAll('&#39;', "'")
+        .replaceAll('&#x27;', "'")
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>')
+        .replaceAll(r'\/', '/')
+        .replaceAll(r'\n', ' ');
+  }
+
+  static Future<void> _downloadFileUrl(
+    String url,
+    String filePath, {
+    void Function(double progress)? onProgress,
+  }) async {
+    final client = http.Client();
+    try {
+      final req = http.Request('GET', Uri.parse(url))
+        ..headers['User-Agent'] = _browserUa
+        ..headers['Accept'] = '*/*';
+      final resp = await client.send(req).timeout(const Duration(seconds: 30));
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        throw Exception('HTTP ${resp.statusCode} saat mengunduh media');
+      }
+      final total = resp.contentLength ?? 0;
+      await _writeStreamToFile(resp.stream, filePath, total, onProgress);
+    } finally {
+      client.close();
+    }
   }
 
   /// Downloads YouTube video reliably:

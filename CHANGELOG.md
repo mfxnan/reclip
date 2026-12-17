@@ -2,6 +2,11 @@
 
 Semua perubahan penting pada **Reclip** dicatat di sini dan otomatis ditampilkan pada GitHub Releases serta popup **Cek Update** di dalam aplikasi.
 
+## [0.3.4] - 2026-12-17
+### Added
+- **Downloader Video Meta (Instagram, Facebook, Threads) — Android & iOS**: Kini Reclip mendukung unduh & klip otomatis langsung dari link **Instagram** (Reels / Post / IGTV / `/share/`), **Facebook** (Watch / Reels / `fb.watch` / `/share/`), dan **Threads** (`threads.net` & `threads.com`), selain YouTube dan URL MP4 langsung.
+- **Ekstraktor Lintas Platform**: Extractor Dart bawaan membaca stream HD/MP4 (`browser_native_hd_url`, `video_versions`, `progressive_url`, + fallback GraphQL Instagram) sehingga berjalan di **iOS & Android**, lengkap dengan fallback `yt-dlp` di Android.
+
 ## [0.3.3] - 2026-12-17
 ### Fixed
 - **Pencarian YouTube Anti-Crash (Android & iOS)**: Memperbaiki crash `FormatException: Invalid radix-10 number ... Streamed` dari `youtube_explode_dart` saat mencari channel gaming/livestream (seperti hasil video *Streamed ...* atau *LIVE*).

@@ -108,15 +108,17 @@ class _HomePageState extends State<HomePage> {
     final url = _urlCtrl.text.trim();
     if (url.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Tempel link video YouTube terlebih dahulu.')),
+        const SnackBar(
+          content: Text('Tempel link video YouTube, Instagram, Facebook, atau Threads terlebih dahulu.'),
+        ),
       );
       return;
     }
-    await _runPipeline(youtubeUrl: url);
+    await _runPipeline(sourceUrl: url);
   }
 
   Future<void> _runPipeline({
-    String? youtubeUrl,
+    String? sourceUrl,
     String? localVideoPath,
     String? sourceTitle,
   }) async {
@@ -161,20 +163,25 @@ class _HomePageState extends State<HomePage> {
       }
     }
 
+    final detectedPlatform = sourceUrl != null
+        ? FfmpegPipeline.detectVideoPlatform(sourceUrl)
+        : SocialVideoPlatform.unknown;
+    final platformName = FfmpegPipeline.platformLabel(detectedPlatform);
+
     setState(() {
       _isRunning = true;
       _progress = 0.05;
-      _statusText = youtubeUrl != null
-          ? 'Mengunduh video YouTube (yt-dlp / multi-client)...'
+      _statusText = sourceUrl != null
+          ? 'Mengunduh video $platformName...'
           : 'Menyiapkan video lokal...';
     });
 
     try {
       String videoPath;
       String title;
-      if (youtubeUrl != null) {
-        final dl = await FfmpegPipeline.downloadYouTubeVideo(
-          youtubeUrl,
+      if (sourceUrl != null) {
+        final dl = await FfmpegPipeline.downloadVideo(
+          sourceUrl,
           onProgress: (p) {
             if (mounted) setState(() => _progress = p * 0.35);
           },
@@ -196,7 +203,7 @@ class _HomePageState extends State<HomePage> {
             endSec: dur,
             viralScore: 100,
             headline: title,
-            caption: 'Video sumber diunduh dari YouTube.',
+            caption: 'Video sumber diunduh dari $platformName.',
             hashtags: '#reclip',
             framingMode: _framingMode,
             subtitlePreset: _subtitlePreset,
@@ -485,8 +492,10 @@ class _HomePageState extends State<HomePage> {
                 TextField(
                   controller: _urlCtrl,
                   decoration: const InputDecoration(
-                    labelText: 'Link Video YouTube (watch / shorts / youtu.be)',
-                    hintText: 'https://www.youtube.com/watch?v=...',
+                    labelText: 'Link Video (YouTube, IG, FB, Threads)',
+                    hintText: 'https://www.instagram.com/reel/... atau YouTube / FB / Threads',
+                    helperText: 'Mendukung YouTube, Instagram Reels/Post, Facebook Watch/Reels, & Threads',
+                    helperMaxLines: 2,
                     border: OutlineInputBorder(),
                     prefixIcon: Icon(Icons.link),
                   ),
@@ -665,7 +674,7 @@ class _HomePageState extends State<HomePage> {
                         ),
                         label: Text(
                           _mode == 'download'
-                              ? 'Unduh YouTube'
+                              ? 'Unduh Video'
                               : _mode == 'manual'
                                   ? 'Potong URL'
                                   : 'Proses URL',

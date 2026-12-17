@@ -154,6 +154,81 @@ Baris kedua
     expect(items[2].duration, const Duration(minutes: 13, seconds: 32));
   });
 
+  test('FfmpegPipeline detects Meta, YouTube, and direct video platforms', () {
+    expect(
+      FfmpegPipeline.detectVideoPlatform('https://www.instagram.com/reel/CDUMkliABpa/'),
+      SocialVideoPlatform.instagram,
+    );
+    expect(
+      FfmpegPipeline.detectVideoPlatform('https://www.threads.com/@threads/post/C01VCVdOUHC'),
+      SocialVideoPlatform.threads,
+    );
+    expect(
+      FfmpegPipeline.detectVideoPlatform('https://www.threads.net/@zuck/post/AbCdEf'),
+      SocialVideoPlatform.threads,
+    );
+    expect(
+      FfmpegPipeline.detectVideoPlatform('https://www.facebook.com/reel/1195289147628387'),
+      SocialVideoPlatform.facebook,
+    );
+    expect(
+      FfmpegPipeline.detectVideoPlatform('https://fb.watch/xyz123/'),
+      SocialVideoPlatform.facebook,
+    );
+    expect(
+      FfmpegPipeline.detectVideoPlatform('https://youtu.be/dQw4w9WgXcQ'),
+      SocialVideoPlatform.youtube,
+    );
+    expect(
+      FfmpegPipeline.detectVideoPlatform('https://cdn.example.com/clip.mp4?token=1'),
+      SocialVideoPlatform.direct,
+    );
+  });
+
+  test('FfmpegPipeline extracts Instagram, Threads, and Facebook HD MP4 URLs safely', () {
+    // Ignores Meta static rsrc.php placeholder MP4 and picks actual video_versions stream
+    const threadsHtml = '''
+    <html>
+      <head><title>Video Keren di Threads</title></head>
+      <body>
+        <script>
+          const asset = "https:\\/\\/static.cdninstagram.com\\/rsrc.php\\/y_\\/r\\/i8Ek3A1myhR.mp4";
+          const payload = {"video_versions":[{"type":101,"url":"https:\\/\\/scontent.cdninstagram.com\\/o1\\/v\\/t16\\/demo.mp4?a=1\\u0026b=2"}]};
+        </script>
+      </body>
+    </html>
+    ''';
+    final th = FfmpegPipeline.extractMetaVideoInfo(
+      threadsHtml,
+      platform: SocialVideoPlatform.threads,
+    );
+    expect(th, isNotNull);
+    expect(th!.videoUrl, 'https://scontent.cdninstagram.com/o1/v/t16/demo.mp4?a=1&b=2');
+    expect(th.title, 'Video Keren di Threads');
+
+    // Prefers Facebook HD stream over SD stream and ignores generic "Facebook" <title>
+    const fbHtml = '''
+    <html>
+      <head>
+        <title>Facebook</title>
+        <meta property="og:title" content="Tutorial Masak Cepat" />
+      </head>
+      <body>
+        <script>
+          {"browser_native_sd_url":"https:\\/\\/video.xx.fbcdn.net\\/sd.mp4?k=1","browser_native_hd_url":"https:\\/\\/video.xx.fbcdn.net\\/hd.mp4?k=2"}
+        </script>
+      </body>
+    </html>
+    ''';
+    final fb = FfmpegPipeline.extractMetaVideoInfo(
+      fbHtml,
+      platform: SocialVideoPlatform.facebook,
+    );
+    expect(fb, isNotNull);
+    expect(fb!.videoUrl, 'https://video.xx.fbcdn.net/hd.mp4?k=2');
+    expect(fb.title, 'Tutorial Masak Cepat');
+  });
+
   test('ReleaseInfo detects newer versionCode and semver', () {
     const r = ReleaseInfo(
       versionName: '0.2.0',
