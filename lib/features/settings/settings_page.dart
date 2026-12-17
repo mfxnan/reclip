@@ -494,6 +494,18 @@ Future<void> showUpdateDialog(
                       },
                 child: const Text('Timpa Update Sekarang'),
               )
+            else if (!kIsWeb &&
+                Platform.isWindows &&
+                (release.windowsSetupUrl != null || release.windowsPortableUrl != null))
+              FilledButton(
+                onPressed: () => launchUrl(
+                  Uri.parse(
+                    release.windowsSetupUrl ?? release.windowsPortableUrl ?? release.htmlUrl,
+                  ),
+                  mode: LaunchMode.externalApplication,
+                ),
+                child: const Text('Unduh Update (.exe)'),
+              )
             else
               FilledButton(
                 onPressed: () => launchUrl(

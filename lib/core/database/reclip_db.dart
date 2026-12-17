@@ -1,7 +1,10 @@
 import 'dart:convert';
+import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
-import 'package:sqflite/sqflite.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../../services/ai/ai_client.dart';
 
@@ -179,7 +182,16 @@ class ReclipDb {
 
   Future<Database> get database async {
     if (_db != null) return _db!;
-    final dbPath = await getDatabasesPath();
+    String dbPath;
+    if (!kIsWeb && (Platform.isWindows || Platform.isLinux)) {
+      sqfliteFfiInit();
+      databaseFactory = databaseFactoryFfi;
+      final supportDir = await getApplicationSupportDirectory();
+      if (!await supportDir.exists()) await supportDir.create(recursive: true);
+      dbPath = supportDir.path;
+    } else {
+      dbPath = await getDatabasesPath();
+    }
     final fullPath = p.join(dbPath, 'reclip.db');
     _db = await openDatabase(
       fullPath,

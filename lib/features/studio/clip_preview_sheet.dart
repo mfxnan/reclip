@@ -47,29 +47,39 @@ class _ClipPreviewPageState extends State<ClipPreviewPage> {
     if (path == null || path.isEmpty || !await File(path).exists()) return;
 
     await _controller?.dispose();
-    final ctrl = VideoPlayerController.file(File(path));
-    await ctrl.initialize();
-    await ctrl.setLooping(true);
-    if (!mounted) {
-      await ctrl.dispose();
-      return;
+    try {
+      final ctrl = VideoPlayerController.file(File(path));
+      await ctrl.initialize();
+      await ctrl.setLooping(true);
+      if (!mounted) {
+        await ctrl.dispose();
+        return;
+      }
+      setState(() => _controller = ctrl);
+    } catch (_) {
+      if (mounted) setState(() => _controller = null);
     }
-    setState(() => _controller = ctrl);
   }
 
   Future<void> _saveToGallery() async {
     final path = _clip.renderedPath;
     if (path == null || path.isEmpty) return;
     try {
-      await FfmpegPipeline.saveToGallery(path);
+      final saved = await FfmpegPipeline.saveToGallery(path);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Video disimpan ke Galeri (Movies/Reclip)!')),
+        SnackBar(
+          content: Text(
+            Platform.isWindows || Platform.isLinux || Platform.isMacOS
+                ? 'Video disimpan ke: $saved'
+                : 'Video disimpan ke Galeri (Movies/Reclip)!',
+          ),
+        ),
       );
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Gagal simpan ke Galeri: $e')),
+        SnackBar(content: Text('Gagal simpan video: $e')),
       );
     }
   }

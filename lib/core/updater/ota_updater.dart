@@ -19,6 +19,8 @@ class ReleaseInfo {
   final String? apkDownloadUrl;
   final String? apkSha256;
   final String? ipaDownloadUrl;
+  final String? windowsSetupUrl;
+  final String? windowsPortableUrl;
   final String publishedAt;
 
   const ReleaseInfo({
@@ -29,6 +31,8 @@ class ReleaseInfo {
     this.apkDownloadUrl,
     this.apkSha256,
     this.ipaDownloadUrl,
+    this.windowsSetupUrl,
+    this.windowsPortableUrl,
     required this.publishedAt,
   });
 
@@ -77,6 +81,8 @@ class OtaUpdater {
 
       String? apkUrl;
       String? ipaUrl;
+      String? windowsExeUrl;
+      String? windowsZipUrl;
       String? versionJsonUrl;
 
       for (final asset in assets) {
@@ -87,6 +93,10 @@ class OtaUpdater {
           apkUrl = url;
         } else if (name.endsWith('.ipa')) {
           ipaUrl = url;
+        } else if (name.endsWith('.exe')) {
+          windowsExeUrl = url;
+        } else if (name.contains('windows') && name.endsWith('.zip')) {
+          windowsZipUrl = url;
         } else if (name == 'version.json') {
           versionJsonUrl = url;
         }
@@ -121,6 +131,8 @@ class OtaUpdater {
         apkDownloadUrl: apkUrl,
         apkSha256: remoteSha256,
         ipaDownloadUrl: ipaUrl,
+        windowsSetupUrl: windowsExeUrl,
+        windowsPortableUrl: windowsZipUrl,
         publishedAt: publishedAt,
       );
     } finally {

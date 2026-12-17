@@ -2,6 +2,11 @@
 
 Semua perubahan penting pada **Reclip** dicatat di sini dan otomatis ditampilkan pada GitHub Releases serta popup **Cek Update** di dalam aplikasi.
 
+## [0.3.5] - 2026-12-17
+### Added
+- **Versi Windows Desktop (`.exe` Installer & `.zip` Portable)**: Menambahkan runner Windows 64-bit (`Reclip Studio`) beserta dukungan `sqflite_common_ffi`, `video_player_win`, `ffmpeg_kit_flutter_new` (GPL + `libx264`/`libass`), `sherpa_onnx`, escaping path FFmpeg Windows, serta simpan video ke folder `Videos\Reclip`.
+- **Workflow Build Windows Otomatis**: GitHub Actions kini membuild `Reclip-vX.Y.Z-windows-x64-setup.exe` (Inno Setup installer yang mendukung timpa update) dan `Reclip-vX.Y.Z-windows-x64-portable.zip` di setiap rilis bersama Android APK & iOS IPA.
+
 ## [0.3.4] - 2026-12-17
 ### Added
 - **Downloader Video Meta (Instagram, Facebook, Threads) — Android & iOS**: Kini Reclip mendukung unduh & klip otomatis langsung dari link **Instagram** (Reels / Post / IGTV / `/share/`), **Facebook** (Watch / Reels / `fb.watch` / `/share/`), dan **Threads** (`threads.net` & `threads.com`), selain YouTube dan URL MP4 langsung.

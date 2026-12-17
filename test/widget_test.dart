@@ -77,6 +77,14 @@ void main() {
     );
     expect(cropVf, contains('0.700'));
     expect(cropVf, contains("fontsdir='/tmp/fonts'"));
+
+    final winVf = FfmpegPipeline.buildVerticalFilterGraph(
+      framingMode: 'blur_bg',
+      assPath: r'C:\Users\Reclip\sub_1.ass',
+      fontsDir: r'C:\Users\Reclip\fonts',
+    );
+    expect(winVf, contains(r"ass='C\:/Users/Reclip/sub_1.ass'"));
+    expect(winVf, contains(r"fontsdir='C\:/Users/Reclip/fonts'"));
   });
 
   test('AiClient parses standard SRT subtitles for manual mode', () {

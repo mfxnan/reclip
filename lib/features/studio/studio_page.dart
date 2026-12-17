@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:share_plus/share_plus.dart';
@@ -50,15 +52,21 @@ class _StudioPageState extends State<StudioPage> {
     final path = clip.renderedPath;
     if (path == null || path.isEmpty) return;
     try {
-      await FfmpegPipeline.saveToGallery(path);
+      final saved = await FfmpegPipeline.saveToGallery(path);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Video disimpan ke Galeri (Movies/Reclip)!')),
+        SnackBar(
+          content: Text(
+            Platform.isWindows || Platform.isLinux || Platform.isMacOS
+                ? 'Video disimpan ke: $saved'
+                : 'Video disimpan ke Galeri (Movies/Reclip)!',
+          ),
+        ),
       );
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Gagal simpan ke Galeri: $e')),
+        SnackBar(content: Text('Gagal simpan video: $e')),
       );
     }
   }

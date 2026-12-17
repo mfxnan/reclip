@@ -1,4 +1,4 @@
-name: Release Android APK & iOS IPA
+name: Release Android APK, iOS IPA & Windows EXE
 
 on:
   push:
@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Versi rilis (tanpa awalan v, contoh: 0.3.0)'
+        description: 'Versi rilis (tanpa awalan v, contoh: 0.3.5)'
         required: true
-        default: '0.3.0'
+        default: '0.3.5'
       release_notes:
         description: 'Penjelasan update apa saja yang baru dilakukan (opsional, default baca CHANGELOG.md)'
         required: false
@@ -120,6 +120,8 @@ jobs:
           APK_NAME="${{ needs.build-android.outputs.apk_name }}"
           APK_SHA="${{ needs.build-android.outputs.apk_sha256 }}"
           IPA_NAME="Reclip-v${VER}-ios-unsigned.ipa"
+          WIN_EXE_NAME="Reclip-v${VER}-windows-x64-setup.exe"
+          WIN_ZIP_NAME="Reclip-v${VER}-windows-x64-portable.zip"
 
           (cd final-assets && sha256sum * > SHA256SUMS.txt)
 
@@ -135,7 +137,7 @@ jobs:
             NOTES="Pembaruan Reclip versi ${VER} (build ${BNUM})."
           fi
 
-          export VER BNUM APK_NAME APK_SHA IPA_NAME TAG NOTES
+          export VER BNUM APK_NAME APK_SHA IPA_NAME WIN_EXE_NAME WIN_ZIP_NAME TAG NOTES
           python3 - <<'PYEOF'
           import json, os, datetime
           repo = os.environ["GITHUB_REPOSITORY"]
@@ -144,6 +146,8 @@ jobs:
           bnum = int(os.environ["BNUM"])
           apk_name = os.environ["APK_NAME"]
           ipa_name = os.environ["IPA_NAME"]
+          win_exe_name = os.environ["WIN_EXE_NAME"]
+          win_zip_name = os.environ["WIN_ZIP_NAME"]
           apk_sha = os.environ["APK_SHA"]
           notes = os.environ["NOTES"].strip()
 
@@ -155,6 +159,10 @@ jobs:
               "apkUrl": f"https://github.com/{repo}/releases/download/{tag}/{apk_name}",
               "ipaName": ipa_name,
               "ipaUrl": f"https://github.com/{repo}/releases/download/{tag}/{ipa_name}",
+              "windowsExeName": win_exe_name,
+              "windowsExeUrl": f"https://github.com/{repo}/releases/download/{tag}/{win_exe_name}",
+              "windowsZipName": win_zip_name,
+              "windowsZipUrl": f"https://github.com/{repo}/releases/download/{tag}/{win_zip_name}",
               "releaseNotes": notes,
               "publishedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
           }
@@ -167,6 +175,7 @@ jobs:
               "---\n\n"
               "### Panduan Install & Timpa Update\n"
               f"- **Android (`{apk_name}`):** Ditandatangani dengan keystore permanen `id.mfxnan.reclip` (`SHA-256` tersedia di `SHA256SUMS.txt`). Langsung install menimpa versi lama **tanpa perlu uninstall** (data klip & API key tetap aman), atau tekan **Cek Update** di dalam aplikasi.\n"
+              f"- **Windows (`{win_exe_name}` / `{win_zip_name}`):** Tersedia installer `.exe` (langsung timpa update di Windows 10/11 64-bit) maupun versi `.zip` portable (`reclip.exe`).\n"
               f"- **iOS (`{ipa_name}`):** Built via GitHub Actions macOS workflow (`build-ios`) untuk **AltStore / SideStore / Sideloadly / TrollStore** dengan Bundle ID tetap `id.mfxnan.reclip`.\n"
           )
           with open("release_notes.md", "w") as f:
@@ -244,3 +253,95 @@ jobs:
         with:
           tag_name: ${{ needs.resolve-meta.outputs.tag_name }}
           files: dist-ios/*
+
+  build-windows:
+    needs: [resolve-meta, publish-android]
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - run: flutter pub get
+
+      - name: Build Windows Release (.exe + Portable ZIP)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = "${{ needs.resolve-meta.outputs.version_name }}"
+          $bnum = "${{ needs.resolve-meta.outputs.build_number }}"
+
+          flutter build windows --release --build-name="$ver" --build-number="$bnum"
+
+          $releaseDir = "build\windows\x64\runner\Release"
+          if (-not (Test-Path $releaseDir)) {
+            $releaseDir = "build\windows\runner\Release"
+          }
+          if (-not (Test-Path "$releaseDir\reclip.exe")) {
+            throw "reclip.exe not found under $releaseDir"
+          }
+
+          New-Item -ItemType Directory -Force -Path "dist-windows" | Out-Null
+
+          $zipName = "Reclip-v$ver-windows-x64-portable.zip"
+          Compress-Archive -Path "$releaseDir\*" -DestinationPath "dist-windows\$zipName" -Force
+
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+            if ($cmd) {
+              $iscc = $cmd.Source
+            } else {
+              choco install innosetup -y --no-progress
+              $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            }
+          }
+
+          $absRelease = (Resolve-Path $releaseDir).Path
+          $absDist = (Resolve-Path "dist-windows").Path
+          $setupBase = "Reclip-v$ver-windows-x64-setup"
+
+          $issLines = @(
+            '[Setup]'
+            'AppId={{B4E7E4C2-9A3B-4D1F-8C55-9D2B3E1F7A01}'
+            'AppName=Reclip Studio'
+            "AppVersion=$ver"
+            'AppPublisher=id.mfxnan'
+            'DefaultDirName={localappdata}\Programs\Reclip Studio'
+            'DefaultGroupName=Reclip Studio'
+            'PrivilegesRequired=lowest'
+            "OutputDir=$absDist"
+            "OutputBaseFilename=$setupBase"
+            'Compression=lzma2/fast'
+            'SolidCompression=yes'
+            'WizardStyle=modern'
+            'ArchitecturesAllowed=x64compatible'
+            'ArchitecturesInstallIn64BitMode=x64compatible'
+            ''
+            '[Languages]'
+            'Name: "english"; MessagesFile: "compiler:Default.isl"'
+            ''
+            '[Tasks]'
+            'Name: "desktopicon"; Description: "Buat shortcut di Desktop"; GroupDescription: "Shortcut:"; Flags: unchecked'
+            ''
+            '[Files]'
+            "Source: `"$absRelease\*`"; DestDir: `"{app}`"; Flags: ignoreversion recursesubdirs createallsubdirs"
+            ''
+            '[Icons]'
+            'Name: "{group}\Reclip Studio"; Filename: "{app}\reclip.exe"'
+            'Name: "{autodesktop}\Reclip Studio"; Filename: "{app}\reclip.exe"; Tasks: desktopicon'
+            ''
+            '[Run]'
+            'Filename: "{app}\reclip.exe"; Description: "Jalankan Reclip Studio"; Flags: nowait postinstall skipifsilent'
+          )
+
+          Set-Content -Path "reclip_installer.iss" -Value $issLines -Encoding UTF8
+          & $iscc "reclip_installer.iss"
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.resolve-meta.outputs.tag_name }}
+          files: dist-windows/*

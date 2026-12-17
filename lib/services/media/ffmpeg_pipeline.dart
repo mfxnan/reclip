@@ -208,7 +208,7 @@ class FfmpegPipeline {
   }
 
   static String _escapeFilterPath(String raw) =>
-      raw.replaceAll(r'\', r'\\').replaceAll("'", r"\'").replaceAll(':', r'\:');
+      raw.replaceAll(r'\', '/').replaceAll("'", r"\'").replaceAll(':', r'\:');
 
   static Future<double> detectFaceCenterXForTimestamp({
     required String videoPath,
@@ -228,6 +228,8 @@ class FfmpegPipeline {
         {'path': framePath},
       );
       return x ?? 0.5;
+    } catch (_) {
+      return 0.5;
     } finally {
       final f = File(framePath);
       if (await f.exists()) await f.delete();
@@ -325,6 +327,26 @@ class FfmpegPipeline {
   }
 
   static Future<String> saveToGallery(String videoPath) async {
+    if (!kIsWeb && (Platform.isWindows || Platform.isLinux || Platform.isMacOS)) {
+      final srcFile = File(videoPath);
+      if (!await srcFile.exists()) {
+        throw Exception('File video tidak ditemukan: $videoPath');
+      }
+      final home = Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'];
+      final baseVideos = (home != null && home.isNotEmpty)
+          ? p.join(home, 'Videos', 'Reclip')
+          : p.join((await getApplicationDocumentsDirectory()).path, 'ReclipExports');
+      final destDir = Directory(baseVideos);
+      if (!await destDir.exists()) await destDir.create(recursive: true);
+
+      final destPath = p.join(
+        destDir.path,
+        'reclip_${DateTime.now().millisecondsSinceEpoch}${p.extension(videoPath).isEmpty ? ".mp4" : p.extension(videoPath)}',
+      );
+      await srcFile.copy(destPath);
+      return destPath;
+    }
+
     final res = await _mediaChannel.invokeMethod<String>(
       'saveToGallery',
       {'path': videoPath},
