@@ -2,6 +2,11 @@
 
 Semua perubahan penting pada **Reclip** dicatat di sini dan otomatis ditampilkan pada GitHub Releases serta popup **Cek Update** di dalam aplikasi.
 
+## [0.3.3] - 2026-12-17
+### Fixed
+- **Pencarian YouTube Anti-Crash (Android & iOS)**: Memperbaiki crash `FormatException: Invalid radix-10 number ... Streamed` dari `youtube_explode_dart` saat mencari channel gaming/livestream (seperti hasil video *Streamed ...* atau *LIVE*).
+- **Parser InnerTube JSON + Fallback**: Pencarian YouTube kini memakai endpoint InnerTube JSON (`youtubei/v1/search`) dengan fallback otomatis ke `ytInitialData` serta parsing durasi yang aman untuk video normal, VOD *Streamed*, maupun *LIVE*.
+
 ## [0.3.2] - 2026-12-17
 ### Perbaikan Teks & Bahasa Subtitle
 - **Fix Tulisan Melebar Keluar Layar:** Mengubah `.ass` dari `WrapStyle: 2` (non-wrap) ke `WrapStyle: 0`, menambahkan margin aman `80px`, ukuran font proporsional (`48`/`54`), *auto word-wrap* headline, serta pemecah subtitle menjadi potongan pendek maks 6 kata agar selalu rapi di dalam layar `1080x1920`.

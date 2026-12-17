@@ -96,6 +96,64 @@ Baris kedua
     expect(segs[1].endSec, 8.25);
   });
 
+  test('FfmpegPipeline parses YouTube search JSON safely for Streamed and LIVE items', () {
+    const mockJson = '''
+    {
+      "contents": {
+        "twoColumnSearchResultsRenderer": {
+          "primaryContents": {
+            "sectionListRenderer": {
+              "contents": [
+                {
+                  "itemSectionRenderer": {
+                    "contents": [
+                      {
+                        "videoRenderer": {
+                          "videoId": "vid1",
+                          "title": {"runs": [{"text": "Mabar Horror"}]},
+                          "ownerText": {"runs": [{"text": "Windah Basudara"}]},
+                          "publishedTimeText": {"simpleText": "Streamed 2 days ago"},
+                          "viewCountText": {"simpleText": "1.2M views"},
+                          "lengthText": {"simpleText": "1:40:08"}
+                        }
+                      },
+                      {
+                        "videoRenderer": {
+                          "videoId": "vid2",
+                          "title": {"simpleText": "LIVE STREAMING"},
+                          "longBylineText": {"runs": [{"text": "Windah"}]},
+                          "lengthText": {"simpleText": "LIVE"}
+                        }
+                      },
+                      {
+                        "videoRenderer": {
+                          "videoId": "vid3",
+                          "title": {"simpleText": "Clip Pendek"},
+                          "shortBylineText": {"simpleText": "Creator"},
+                          "lengthText": {"simpleText": "13.32"}
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+    ''';
+    final items = FfmpegPipeline.parseYouTubeSearchJson(mockJson);
+    expect(items.length, 3);
+    expect(items[0].id, 'vid1');
+    expect(items[0].author, 'Windah Basudara');
+    expect(items[0].duration, const Duration(hours: 1, minutes: 40, seconds: 8));
+    expect(items[1].id, 'vid2');
+    expect(items[1].duration, isNull);
+    expect(items[2].id, 'vid3');
+    expect(items[2].duration, const Duration(minutes: 13, seconds: 32));
+  });
+
   test('ReleaseInfo detects newer versionCode and semver', () {
     const r = ReleaseInfo(
       versionName: '0.2.0',

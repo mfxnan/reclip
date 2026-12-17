@@ -332,23 +332,168 @@ class FfmpegPipeline {
   }
 
   static Future<List<YouTubeSearchItem>> searchYouTube(String query) async {
-    final yt = YoutubeExplode();
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) return [];
+
+    const userAgent =
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+    Exception? lastError;
+
+    // 1. Primary: YouTube InnerTube search endpoint (tahan video "Streamed ..." & LIVE)
     try {
-      final results = await yt.search.search(query);
-      return results
-          .take(10)
-          .map(
-            (v) => YouTubeSearchItem(
-              id: v.id.value,
-              title: v.title,
-              author: v.author,
-              duration: v.duration,
-            ),
+      final resp = await http
+          .post(
+            Uri.parse('https://www.youtube.com/youtubei/v1/search?prettyPrint=false'),
+            headers: const {
+              'Content-Type': 'application/json',
+              'User-Agent': userAgent,
+              'Accept-Language': 'id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7',
+            },
+            body: jsonEncode({
+              'context': {
+                'client': {
+                  'clientName': 'WEB',
+                  'clientVersion': '2.20241201.00.00',
+                  'hl': 'id',
+                  'gl': 'ID',
+                },
+              },
+              'query': trimmed,
+            }),
           )
-          .toList();
-    } finally {
-      yt.close();
+          .timeout(const Duration(seconds: 15));
+
+      if (resp.statusCode == 200) {
+        final items = parseYouTubeSearchJson(resp.body);
+        if (items.isNotEmpty) return items;
+      } else {
+        lastError = Exception('HTTP ${resp.statusCode} dari YouTube search API');
+      }
+    } catch (e) {
+      lastError = Exception('Gagal menghubungi YouTube search API: $e');
     }
+
+    // 2. Fallback: scrape ytInitialData JSON dari halaman hasil YouTube
+    try {
+      final resp = await http
+          .get(
+            Uri.parse(
+              'https://www.youtube.com/results?search_query=${Uri.encodeQueryComponent(trimmed)}',
+            ),
+            headers: const {
+              'User-Agent': userAgent,
+              'Accept-Language': 'id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7',
+            },
+          )
+          .timeout(const Duration(seconds: 15));
+
+      if (resp.statusCode == 200) {
+        final initialJson = _extractYtInitialDataJson(resp.body);
+        if (initialJson != null) {
+          return parseYouTubeSearchJson(initialJson);
+        }
+      }
+    } catch (e) {
+      lastError = Exception('Fallback pencarian YouTube gagal: $e');
+    }
+
+    if (lastError != null) {
+      throw lastError;
+    }
+    return [];
+  }
+
+  static List<YouTubeSearchItem> parseYouTubeSearchJson(String rawJson) {
+    final decoded = jsonDecode(rawJson);
+    final results = <YouTubeSearchItem>[];
+    final seenIds = <String>{};
+
+    void walk(dynamic node) {
+      if (results.length >= 10) return;
+      if (node is Map) {
+        final vr = node['videoRenderer'];
+        if (vr is Map) {
+          final id = vr['videoId']?.toString().trim() ?? '';
+          if (id.isNotEmpty && seenIds.add(id)) {
+            final title = _readYtRunsText(vr['title']);
+            final author = _readYtRunsText(
+              vr['ownerText'] ?? vr['longBylineText'] ?? vr['shortBylineText'],
+            );
+            final lengthText = _readYtRunsText(vr['lengthText']);
+            results.add(
+              YouTubeSearchItem(
+                id: id,
+                title: title.isEmpty ? 'Video YouTube ($id)' : title,
+                author: author.isEmpty ? 'YouTube' : author,
+                duration: parseYouTubeDuration(lengthText),
+              ),
+            );
+          }
+        }
+        for (final value in node.values) {
+          if (results.length >= 10) break;
+          walk(value);
+        }
+      } else if (node is List) {
+        for (final item in node) {
+          if (results.length >= 10) break;
+          walk(item);
+        }
+      }
+    }
+
+    walk(decoded);
+    return results;
+  }
+
+  static Duration? parseYouTubeDuration(String raw) {
+    final cleaned = raw.trim();
+    if (cleaned.isEmpty) return null;
+    final separator = cleaned.contains(':') ? ':' : '.';
+    final parts = cleaned.split(separator);
+    if (parts.length < 2 || parts.length > 3) return null;
+
+    final nums = <int>[];
+    for (final part in parts) {
+      final parsed = int.tryParse(part.trim());
+      if (parsed == null || parsed < 0) return null;
+      nums.add(parsed);
+    }
+
+    if (nums.length == 2) {
+      return Duration(minutes: nums[0], seconds: nums[1]);
+    }
+    return Duration(hours: nums[0], minutes: nums[1], seconds: nums[2]);
+  }
+
+  static String _readYtRunsText(dynamic obj) {
+    if (obj is String) return obj.trim();
+    if (obj is Map) {
+      final simple = obj['simpleText'];
+      if (simple is String && simple.trim().isNotEmpty) {
+        return simple.trim();
+      }
+      final runs = obj['runs'];
+      if (runs is List) {
+        return runs
+            .whereType<Map>()
+            .map((r) => r['text']?.toString() ?? '')
+            .join()
+            .trim();
+      }
+    }
+    return '';
+  }
+
+  static String? _extractYtInitialDataJson(String html) {
+    const marker = 'var ytInitialData = ';
+    final startIdx = html.indexOf(marker);
+    if (startIdx == -1) return null;
+    final jsonStart = startIdx + marker.length;
+    final endIdx = html.indexOf(';</script>', jsonStart);
+    if (endIdx == -1) return null;
+    return html.substring(jsonStart, endIdx);
   }
 
   static Future<String> _fetchYouTubeTitleSafe(String videoId) async {
