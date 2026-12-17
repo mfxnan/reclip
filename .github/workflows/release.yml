@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Versi rilis (tanpa awalan v, contoh: 0.1.0)'
+        description: 'Versi rilis (tanpa awalan v, contoh: 0.3.0)'
         required: true
-        default: '0.1.0'
+        default: '0.3.0'
       release_notes:
         description: 'Penjelasan update apa saja yang baru dilakukan (opsional, default baca CHANGELOG.md)'
         required: false
@@ -101,9 +101,90 @@ jobs:
           name: android-release
           path: dist-android/*
 
+  publish-android:
+    needs: [resolve-meta, build-android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-release
+          path: final-assets
+
+      - name: Prepare Release Notes, version.json, and Checksums
+        shell: bash
+        run: |
+          VER="${{ needs.resolve-meta.outputs.version_name }}"
+          TAG="${{ needs.resolve-meta.outputs.tag_name }}"
+          BNUM="${{ needs.resolve-meta.outputs.build_number }}"
+          APK_NAME="${{ needs.build-android.outputs.apk_name }}"
+          APK_SHA="${{ needs.build-android.outputs.apk_sha256 }}"
+          IPA_NAME="Reclip-v${VER}-ios-unsigned.ipa"
+
+          (cd final-assets && sha256sum * > SHA256SUMS.txt)
+
+          NOTES="${{ inputs.release_notes }}"
+          if [[ -z "$NOTES" && -f CHANGELOG.md ]]; then
+            NOTES=$(awk -v ver="$VER" '
+              $0 ~ "^## \\[" ver "\\]" { found=1; next }
+              found && /^## \[/ { exit }
+              found { print }
+            ' CHANGELOG.md)
+          fi
+          if [[ -z "$NOTES" ]]; then
+            NOTES="Pembaruan Reclip versi ${VER} (build ${BNUM})."
+          fi
+
+          export VER BNUM APK_NAME APK_SHA IPA_NAME TAG NOTES
+          python3 - <<'PYEOF'
+          import json, os, datetime
+          repo = os.environ["GITHUB_REPOSITORY"]
+          tag = os.environ["TAG"]
+          ver = os.environ["VER"]
+          bnum = int(os.environ["BNUM"])
+          apk_name = os.environ["APK_NAME"]
+          ipa_name = os.environ["IPA_NAME"]
+          apk_sha = os.environ["APK_SHA"]
+          notes = os.environ["NOTES"].strip()
+
+          version_meta = {
+              "versionName": ver,
+              "versionCode": bnum,
+              "apkName": apk_name,
+              "apkSha256": apk_sha,
+              "apkUrl": f"https://github.com/{repo}/releases/download/{tag}/{apk_name}",
+              "ipaName": ipa_name,
+              "ipaUrl": f"https://github.com/{repo}/releases/download/{tag}/{ipa_name}",
+              "releaseNotes": notes,
+              "publishedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+          }
+          with open("final-assets/version.json", "w") as f:
+              json.dump(version_meta, f, indent=2)
+
+          body = (
+              f"## Apa yang Baru di Reclip v{ver} (Build {bnum})\n\n"
+              f"{notes}\n\n"
+              "---\n\n"
+              "### Panduan Install & Timpa Update\n"
+              f"- **Android (`{apk_name}`):** Ditandatangani dengan keystore permanen `id.mfxnan.reclip` (`SHA-256` tersedia di `SHA256SUMS.txt`). Langsung install menimpa versi lama **tanpa perlu uninstall** (data klip & API key tetap aman), atau tekan **Cek Update** di dalam aplikasi.\n"
+              f"- **iOS (`{ipa_name}`):** Built via GitHub Actions macOS workflow (`build-ios`) untuk **AltStore / SideStore / Sideloadly / TrollStore** dengan Bundle ID tetap `id.mfxnan.reclip`.\n"
+          )
+          with open("release_notes.md", "w") as f:
+              f.write(body)
+          PYEOF
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.resolve-meta.outputs.tag_name }}
+          name: Reclip ${{ needs.resolve-meta.outputs.tag_name }}
+          body_path: release_notes.md
+          generate_release_notes: true
+          files: final-assets/*
+
   build-ios:
-    needs: resolve-meta
-    runs-on: macos-latest
+    needs: [resolve-meta, publish-android]
+    runs-on: macos-15
+    timeout-minutes: 45
     outputs:
       ipa_name: ${{ steps.build.outputs.ipa_name }}
       ios_signed: ${{ steps.build.outputs.ios_signed }}
@@ -159,97 +240,7 @@ jobs:
 
           echo "ipa_name=${IPA_NAME}" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ios-release
-          path: dist-ios/*
-
-  publish-release:
-    needs: [resolve-meta, build-android, build-ios]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          path: release-assets
-
-      - name: Prepare Release Notes, version.json, and Checksums
-        shell: bash
-        run: |
-          VER="${{ needs.resolve-meta.outputs.version_name }}"
-          TAG="${{ needs.resolve-meta.outputs.tag_name }}"
-          BNUM="${{ needs.resolve-meta.outputs.build_number }}"
-          APK_NAME="${{ needs.build-android.outputs.apk_name }}"
-          APK_SHA="${{ needs.build-android.outputs.apk_sha256 }}"
-          IPA_NAME="${{ needs.build-ios.outputs.ipa_name }}"
-          IOS_SIGNED="${{ needs.build-ios.outputs.ios_signed }}"
-
-          mkdir -p final-assets
-          cp release-assets/android-release/* final-assets/
-          cp release-assets/ios-release/* final-assets/
-
-          (cd final-assets && sha256sum * > SHA256SUMS.txt)
-
-          NOTES="${{ inputs.release_notes }}"
-          if [[ -z "$NOTES" && -f CHANGELOG.md ]]; then
-            NOTES=$(awk -v ver="$VER" '
-              $0 ~ "^## \\[" ver "\\]" { found=1; next }
-              found && /^## \[/ { exit }
-              found { print }
-            ' CHANGELOG.md)
-          fi
-          if [[ -z "$NOTES" ]]; then
-            NOTES="Pembaruan Reclip versi ${VER} (build ${BNUM})."
-          fi
-
-          export VER BNUM APK_NAME APK_SHA IPA_NAME TAG NOTES IOS_SIGNED
-          python3 - <<'PYEOF'
-          import json, os, datetime
-          repo = os.environ["GITHUB_REPOSITORY"]
-          tag = os.environ["TAG"]
-          ver = os.environ["VER"]
-          bnum = int(os.environ["BNUM"])
-          apk_name = os.environ["APK_NAME"]
-          ipa_name = os.environ["IPA_NAME"]
-          apk_sha = os.environ["APK_SHA"]
-          notes = os.environ["NOTES"].strip()
-
-          version_meta = {
-              "versionName": ver,
-              "versionCode": bnum,
-              "apkName": apk_name,
-              "apkSha256": apk_sha,
-              "apkUrl": f"https://github.com/{repo}/releases/download/{tag}/{apk_name}",
-              "ipaName": ipa_name,
-              "ipaUrl": f"https://github.com/{repo}/releases/download/{tag}/{ipa_name}",
-              "releaseNotes": notes,
-              "publishedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-          }
-          with open("final-assets/version.json", "w") as f:
-              json.dump(version_meta, f, indent=2)
-
-          ios_note = (
-              "Signed IPA siap pasang."
-              if os.environ.get("IOS_SIGNED") == "true"
-              else "Unsigned IPA gratis — install/timpa update via **AltStore**, **SideStore**, **Sideloadly**, atau **TrollStore** dengan Bundle ID tetap `id.mfxnan.reclip`."
-          )
-
-          body = (
-              f"## Apa yang Baru di Reclip v{ver} (Build {bnum})\n\n"
-              f"{notes}\n\n"
-              "---\n\n"
-              "### Panduan Install & Timpa Update\n"
-              f"- **Android (`{apk_name}`):** Ditandatangani dengan keystore permanen `id.mfxnan.reclip` (`SHA-256` tersedia di `SHA256SUMS.txt`). Langsung install menimpa versi lama **tanpa perlu uninstall** (data klip & API key tetap aman), atau tekan **Cek Update** di dalam aplikasi.\n"
-              f"- **iOS (`{ipa_name}`):** {ios_note}\n"
-          )
-          with open("release_notes.md", "w") as f:
-              f.write(body)
-          PYEOF
-
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.resolve-meta.outputs.tag_name }}
-          name: Reclip ${{ needs.resolve-meta.outputs.tag_name }}
-          body_path: release_notes.md
-          generate_release_notes: true
-          files: final-assets/*
+          files: dist-ios/*
