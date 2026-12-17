@@ -20,7 +20,6 @@
     <application
         android:label="Reclip"
         android:name="${applicationName}"
-        android:extractNativeLibs="true"
         android:icon="@mipmap/ic_launcher">
         <provider
             android:name="androidx.core.content.FileProvider"

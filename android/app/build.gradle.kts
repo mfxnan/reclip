@@ -79,6 +79,13 @@ android {
             isShrinkResources = false
         }
     }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+            keepDebugSymbols += setOf("**/libpython.zip.so")
+        }
+    }
 }
 
 kotlin {
