@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../core/database/reclip_db.dart';
+import '../../services/media/ffmpeg_pipeline.dart';
 import 'clip_preview_sheet.dart';
 
 class StudioPage extends StatefulWidget {
@@ -45,6 +46,23 @@ class _StudioPageState extends State<StudioPage> {
     await reload();
   }
 
+  Future<void> _saveToGallery(ClipRecord clip) async {
+    final path = clip.renderedPath;
+    if (path == null || path.isEmpty) return;
+    try {
+      await FfmpegPipeline.saveToGallery(path);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Video disimpan ke Galeri (Movies/Reclip)!')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal simpan ke Galeri: $e')),
+      );
+    }
+  }
+
   Future<void> _shareClip(ClipRecord clip) async {
     final fullCaption = '${clip.headline}\n\n${clip.caption}\n\n${clip.hashtags}'.trim();
     await Clipboard.setData(ClipboardData(text: fullCaption));
@@ -79,19 +97,34 @@ class _StudioPageState extends State<StudioPage> {
         ],
       ),
     );
-    if (platform == null) return;
+    if (platform == null || !mounted) return;
 
-    final nextSlot = DateTime.now().add(const Duration(hours: 3));
+    final now = DateTime.now();
+    final date = await showDatePicker(
+      context: context,
+      initialDate: now,
+      firstDate: now.subtract(const Duration(days: 1)),
+      lastDate: now.add(const Duration(days: 365)),
+    );
+    if (date == null || !mounted) return;
+
+    final time = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay.fromDateTime(now.add(const Duration(hours: 1))),
+    );
+    if (time == null || !mounted) return;
+
+    final scheduled = DateTime(date.year, date.month, date.day, time.hour, time.minute);
     await ReclipDb.instance.insertSchedule(
       ScheduleRecord(
         clipId: clip.id!,
         platform: platform,
-        scheduledAtIso: nextSlot.toIso8601String(),
+        scheduledAtIso: scheduled.toIso8601String(),
       ),
     );
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('Klip masuk antrean $platform.')),
+      SnackBar(content: Text('Klip dijadwalkan ke $platform (${scheduled.toLocal()}).')),
     );
   }
 
@@ -175,6 +208,11 @@ class _StudioPageState extends State<StudioPage> {
                           label: const Text('Preview & Edit'),
                         ),
                         FilledButton.tonalIcon(
+                          onPressed: () => _saveToGallery(clip),
+                          icon: const Icon(Icons.save_alt),
+                          label: const Text('Galeri'),
+                        ),
+                        OutlinedButton.icon(
                           onPressed: () => _shareClip(clip),
                           icon: const Icon(Icons.share),
                           label: const Text('Share'),

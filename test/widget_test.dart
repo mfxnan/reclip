@@ -66,9 +66,28 @@ void main() {
     final cropVf = FfmpegPipeline.buildVerticalFilterGraph(
       framingMode: 'smart_crop',
       assPath: '/tmp/sub.ass',
+      fontsDir: '/tmp/fonts',
       faceCenterX: 0.7,
     );
     expect(cropVf, contains('0.700'));
+    expect(cropVf, contains("fontsdir='/tmp/fonts'"));
+  });
+
+  test('AiClient parses standard SRT subtitles for manual mode', () {
+    const srt = '''
+1
+00:00:01,500 --> 00:00:04,000
+Baris pertama
+
+2
+00:00:05,000 --> 00:00:08,250
+Baris kedua
+''';
+    final segs = AiClient.parseSrt(srt);
+    expect(segs.length, 2);
+    expect(segs[0].startSec, 1.5);
+    expect(segs[0].text, 'Baris pertama');
+    expect(segs[1].endSec, 8.25);
   });
 
   test('ReleaseInfo detects newer versionCode and semver', () {

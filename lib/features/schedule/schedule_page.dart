@@ -69,6 +69,26 @@ class _SchedulePageState extends State<SchedulePage> {
     }
   }
 
+  Future<void> _runDueSchedules() async {
+    final now = DateTime.now();
+    final dueItems = _items.where((item) {
+      if (item.status == 'published') return false;
+      final dt = DateTime.tryParse(item.scheduledAtIso);
+      return dt == null || !dt.isAfter(now);
+    }).toList();
+
+    if (dueItems.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Belum ada jadwal yang jatuh tempo.')),
+      );
+      return;
+    }
+
+    for (final item in dueItems) {
+      await _publishItem(item);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_loading) return const Center(child: CircularProgressIndicator());
@@ -84,54 +104,74 @@ class _SchedulePageState extends State<SchedulePage> {
       );
     }
 
-    return RefreshIndicator(
-      onRefresh: reload,
-      child: ListView.builder(
-        padding: const EdgeInsets.all(12),
-        itemCount: _items.length,
-        itemBuilder: (context, index) {
-          final item = _items[index];
-          return Card(
-            child: ListTile(
-              leading: Icon(
-                item.status == 'published'
-                    ? Icons.check_circle
-                    : item.status == 'failed'
-                        ? Icons.error_outline
-                        : Icons.schedule_send,
-                color: item.status == 'published'
-                    ? Colors.green
-                    : item.status == 'failed'
-                        ? Colors.redAccent
-                        : null,
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+          child: Row(
+            children: [
+              Expanded(
+                child: FilledButton.icon(
+                  onPressed: _publishing ? null : _runDueSchedules,
+                  icon: const Icon(Icons.play_arrow),
+                  label: const Text('Jalankan Antrean Jatuh Tempo'),
+                ),
               ),
-              title: Text('${item.platform.toUpperCase()} • Klip #${item.clipId}'),
-              subtitle: Text(
-                [
-                  'Jadwal: ${item.scheduledAtIso}',
-                  'Status: ${item.status}',
-                  if (item.errorMessage != null) 'Info: ${item.errorMessage}',
-                ].join('\n'),
-              ),
-              isThreeLine: true,
-              trailing: item.status != 'published'
-                  ? FilledButton.tonal(
-                      onPressed: _publishing ? null : () => _publishItem(item),
-                      child: const Text('Publish'),
-                    )
-                  : item.publishedUrl != null
-                      ? IconButton(
-                          icon: const Icon(Icons.open_in_new),
-                          onPressed: () => launchUrl(
-                            Uri.parse(item.publishedUrl!),
-                            mode: LaunchMode.externalApplication,
-                          ),
-                        )
-                      : null,
+            ],
+          ),
+        ),
+        Expanded(
+          child: RefreshIndicator(
+            onRefresh: reload,
+            child: ListView.builder(
+              padding: const EdgeInsets.all(12),
+              itemCount: _items.length,
+              itemBuilder: (context, index) {
+                final item = _items[index];
+                return Card(
+                  child: ListTile(
+                    leading: Icon(
+                      item.status == 'published'
+                          ? Icons.check_circle
+                          : item.status == 'failed'
+                              ? Icons.error_outline
+                              : Icons.schedule_send,
+                      color: item.status == 'published'
+                          ? Colors.green
+                          : item.status == 'failed'
+                              ? Colors.redAccent
+                              : null,
+                    ),
+                    title: Text('${item.platform.toUpperCase()} • Klip #${item.clipId}'),
+                    subtitle: Text(
+                      [
+                        'Jadwal: ${item.scheduledAtIso}',
+                        'Status: ${item.status}',
+                        if (item.errorMessage != null) 'Info: ${item.errorMessage}',
+                      ].join('\n'),
+                    ),
+                    isThreeLine: true,
+                    trailing: item.status != 'published'
+                        ? FilledButton.tonal(
+                            onPressed: _publishing ? null : () => _publishItem(item),
+                            child: const Text('Publish'),
+                          )
+                        : item.publishedUrl != null
+                            ? IconButton(
+                                icon: const Icon(Icons.open_in_new),
+                                onPressed: () => launchUrl(
+                                  Uri.parse(item.publishedUrl!),
+                                  mode: LaunchMode.externalApplication,
+                                ),
+                              )
+                            : null,
+                  ),
+                );
+              },
             ),
-          );
-        },
-      ),
+          ),
+        ),
+      ],
     );
   }
 }

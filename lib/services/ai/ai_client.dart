@@ -41,12 +41,80 @@ class ViralMomentProposal {
 }
 
 class AiClient {
+  static Future<String> testGroqKey(String apiKey) async {
+    final resp = await http.get(
+      Uri.parse('https://api.groq.com/openai/v1/models'),
+      headers: {'Authorization': 'Bearer ${apiKey.trim()}'},
+    );
+    if (resp.statusCode == 200) return 'Groq API terhubung (OK).';
+    throw HttpException('Groq gagal (HTTP ${resp.statusCode}): ${resp.body}');
+  }
+
+  static Future<String> testGeminiKey(String apiKey) async {
+    final uri = Uri.parse(
+      '${AppConfig.geminiBaseUrl}/${AppConfig.defaultGeminiModel}:generateContent?key=${apiKey.trim()}',
+    );
+    final resp = await http.post(
+      uri,
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({
+        'contents': [
+          {
+            'parts': [
+              {'text': 'Balas OK'}
+            ]
+          }
+        ],
+      }),
+    );
+    if (resp.statusCode == 200) return 'Gemini API terhubung (OK).';
+    throw HttpException('Gemini gagal (HTTP ${resp.statusCode}): ${resp.body}');
+  }
+
+  /// Parses standard .srt subtitle file for manual mode without AI.
+  static List<TranscriptSegment> parseSrt(String content) {
+    final blocks = content.replaceAll('\r\n', '\n').trim().split(RegExp(r'\n\s*\n'));
+    final out = <TranscriptSegment>[];
+    final timePattern = RegExp(
+      r'(\d{1,2}):(\d{2}):(\d{2})[,.](\d{3})\s*-->\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{3})',
+    );
+
+    for (final block in blocks) {
+      final lines = block.split('\n');
+      for (var i = 0; i < lines.length; i++) {
+        final match = timePattern.firstMatch(lines[i]);
+        if (match == null) continue;
+        final start = _srtToSec(match.group(1)!, match.group(2)!, match.group(3)!, match.group(4)!);
+        final end = _srtToSec(match.group(5)!, match.group(6)!, match.group(7)!, match.group(8)!);
+        final text = lines.sublist(i + 1).join(' ').trim();
+        if (text.isNotEmpty && end > start) {
+          out.add(TranscriptSegment(startSec: start, endSec: end, text: text));
+        }
+        break;
+      }
+    }
+    return out;
+  }
+
+  static double _srtToSec(String h, String m, String s, String ms) =>
+      int.parse(h) * 3600 +
+      int.parse(m) * 60 +
+      int.parse(s) +
+      int.parse(ms) / 1000.0;
+
   /// Transcribes 16kHz audio using Groq Free Tier Whisper Turbo.
   static Future<List<TranscriptSegment>> transcribeWithGroq({
     required String audioPath,
     required String groqApiKey,
     String language = 'id',
   }) async {
+    final fileSize = await File(audioPath).length();
+    if (fileSize > 24 * 1024 * 1024) {
+      throw Exception(
+        'Ukuran audio (${(fileSize / (1024 * 1024)).toStringAsFixed(1)} MB) melebihi batas 25 MB Groq. Gunakan mode Whisper Offline.',
+      );
+    }
+
     final request = http.MultipartRequest(
       'POST',
       Uri.parse(AppConfig.groqWhisperUrl),
@@ -88,7 +156,12 @@ class AiClient {
   }) async {
     if (segments.isEmpty) return [];
 
-    final transcriptText = segments.map((s) => s.toPromptLine()).join('\n');
+    var transcriptText = segments.map((s) => s.toPromptLine()).join('\n');
+    // Respect Groq free-tier TPM limit (~24k chars max safe window)
+    if (provider == 'groq' && transcriptText.length > 24000) {
+      transcriptText = transcriptText.substring(0, 24000);
+    }
+
     final prompt = '''
 Kamu adalah editor video pendek (TikTok / YouTube Shorts / Reels) profesional.
 Dari transkrip bertimestamp di bawah, pilih maksimal $maxClips momen paling viral.

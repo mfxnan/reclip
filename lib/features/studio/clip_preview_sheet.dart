@@ -20,6 +20,8 @@ class _ClipPreviewPageState extends State<ClipPreviewPage> {
   late TextEditingController _headlineCtrl;
   late TextEditingController _captionCtrl;
   late TextEditingController _hashtagsCtrl;
+  late TextEditingController _startCtrl;
+  late TextEditingController _endCtrl;
   late String _framingMode;
   late String _subtitlePreset;
 
@@ -33,6 +35,8 @@ class _ClipPreviewPageState extends State<ClipPreviewPage> {
     _headlineCtrl = TextEditingController(text: _clip.headline);
     _captionCtrl = TextEditingController(text: _clip.caption);
     _hashtagsCtrl = TextEditingController(text: _clip.hashtags);
+    _startCtrl = TextEditingController(text: _clip.startSec.toStringAsFixed(1));
+    _endCtrl = TextEditingController(text: _clip.endSec.toStringAsFixed(1));
     _framingMode = _clip.framingMode;
     _subtitlePreset = _clip.subtitlePreset;
     _initPlayer();
@@ -51,6 +55,23 @@ class _ClipPreviewPageState extends State<ClipPreviewPage> {
       return;
     }
     setState(() => _controller = ctrl);
+  }
+
+  Future<void> _saveToGallery() async {
+    final path = _clip.renderedPath;
+    if (path == null || path.isEmpty) return;
+    try {
+      await FfmpegPipeline.saveToGallery(path);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Video disimpan ke Galeri (Movies/Reclip)!')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal simpan ke Galeri: $e')),
+      );
+    }
   }
 
   Future<void> _saveMetadataOnly() async {
@@ -78,6 +99,16 @@ class _ClipPreviewPageState extends State<ClipPreviewPage> {
       return;
     }
 
+    final startSec = double.tryParse(_startCtrl.text.trim()) ?? _clip.startSec;
+    final endSec = double.tryParse(_endCtrl.text.trim()) ?? _clip.endSec;
+    if (endSec <= startSec + 1) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Waktu akhir harus lebih besar dari waktu mulai.')),
+      );
+      return;
+    }
+
     setState(() => _rendering = true);
     try {
       await _controller?.pause();
@@ -85,22 +116,30 @@ class _ClipPreviewPageState extends State<ClipPreviewPage> {
       final newHeadline = _headlineCtrl.text.trim();
       final outPath = await FfmpegPipeline.renderClip(
         sourcePath: _clip.sourcePath,
-        startSec: _clip.startSec,
-        endSec: _clip.endSec,
+        startSec: startSec,
+        endSec: endSec,
         framingMode: _framingMode,
         subtitlePreset: _subtitlePreset,
         headline: newHeadline,
         segments: segments,
       );
 
-      final updated = _clip.copyWith(
+      final updated = ClipRecord(
+        id: _clip.id,
+        sourceTitle: _clip.sourceTitle,
+        sourcePath: _clip.sourcePath,
+        startSec: startSec,
+        endSec: endSec,
+        viralScore: _clip.viralScore,
         headline: newHeadline,
         caption: _captionCtrl.text.trim(),
         hashtags: _hashtagsCtrl.text.trim(),
         framingMode: _framingMode,
         subtitlePreset: _subtitlePreset,
+        segmentsJson: _clip.segmentsJson,
         renderedPath: outPath,
         status: 'rendered',
+        createdAt: _clip.createdAt,
       );
       await ReclipDb.instance.updateClip(updated);
       if (!mounted) return;
@@ -126,6 +165,8 @@ class _ClipPreviewPageState extends State<ClipPreviewPage> {
     _headlineCtrl.dispose();
     _captionCtrl.dispose();
     _hashtagsCtrl.dispose();
+    _startCtrl.dispose();
+    _endCtrl.dispose();
     super.dispose();
   }
 
@@ -136,6 +177,11 @@ class _ClipPreviewPageState extends State<ClipPreviewPage> {
       appBar: AppBar(
         title: const Text('Preview & Edit Klip'),
         actions: [
+          IconButton(
+            tooltip: 'Simpan ke Galeri',
+            onPressed: _rendering ? null : _saveToGallery,
+            icon: const Icon(Icons.save_alt),
+          ),
           TextButton(
             onPressed: _rendering ? null : _saveMetadataOnly,
             child: const Text('Simpan Teks'),
@@ -204,6 +250,32 @@ class _ClipPreviewPageState extends State<ClipPreviewPage> {
             ),
           ],
           const SizedBox(height: 16),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _startCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(
+                    labelText: 'Mulai (detik)',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: TextField(
+                  controller: _endCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(
+                    labelText: 'Akhir (detik)',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
           TextField(
             controller: _headlineCtrl,
             decoration: const InputDecoration(
@@ -268,16 +340,28 @@ class _ClipPreviewPageState extends State<ClipPreviewPage> {
             ],
           ),
           const SizedBox(height: 16),
-          FilledButton.icon(
-            onPressed: _rendering ? null : _reRenderClip,
-            icon: _rendering
-                ? const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.movie_filter),
-            label: Text(_rendering ? 'Merender ulang...' : 'Simpan & Render Ulang Video'),
+          Row(
+            children: [
+              Expanded(
+                child: FilledButton.icon(
+                  onPressed: _rendering ? null : _reRenderClip,
+                  icon: _rendering
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.movie_filter),
+                  label: Text(_rendering ? 'Merender ulang...' : 'Render Ulang 9:16'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              OutlinedButton.icon(
+                onPressed: _rendering ? null : _saveToGallery,
+                icon: const Icon(Icons.save_alt),
+                label: const Text('Galeri'),
+              ),
+            ],
           ),
         ],
       ),

@@ -7,6 +7,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/updater/ota_updater.dart';
+import '../../services/ai/ai_client.dart';
+import '../../services/media/ffmpeg_pipeline.dart';
 import '../../services/speech/offline_whisper_service.dart';
 
 class SettingsPage extends StatefulWidget {
@@ -29,6 +31,8 @@ class _SettingsPageState extends State<SettingsPage> {
   PackageInfo? _pkg;
   bool _checkingUpdate = false;
   double? _downloadProgress;
+  bool _testingApi = false;
+  bool _updatingYtDlp = false;
 
   bool _modelReady = false;
   int _modelBytes = 0;
@@ -76,6 +80,40 @@ class _SettingsPageState extends State<SettingsPage> {
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('Semua API Key & Token tersimpan aman di perangkat.')),
     );
+  }
+
+  Future<void> _testKey(String provider) async {
+    setState(() => _testingApi = true);
+    try {
+      final msg = provider == 'groq'
+          ? await AiClient.testGroqKey(_groqCtrl.text)
+          : await AiClient.testGeminiKey(_geminiCtrl.text);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+    } finally {
+      if (mounted) setState(() => _testingApi = false);
+    }
+  }
+
+  Future<void> _updateYtDlp() async {
+    setState(() => _updatingYtDlp = true);
+    try {
+      final res = await FfmpegPipeline.updateAndroidYtDlp();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Status yt-dlp: $res')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Update yt-dlp gagal: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _updatingYtDlp = false);
+    }
   }
 
   Future<void> _downloadOfflineModel() async {
@@ -183,22 +221,44 @@ class _SettingsPageState extends State<SettingsPage> {
               children: [
                 Text('API Key AI Gratis', style: Theme.of(context).textTheme.titleMedium),
                 const SizedBox(height: 10),
-                TextField(
-                  controller: _groqCtrl,
-                  obscureText: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Groq API Key (console.groq.com)',
-                    border: OutlineInputBorder(),
-                  ),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _groqCtrl,
+                        obscureText: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Groq API Key (console.groq.com)',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    OutlinedButton(
+                      onPressed: _testingApi ? null : () => _testKey('groq'),
+                      child: const Text('Uji'),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 10),
-                TextField(
-                  controller: _geminiCtrl,
-                  obscureText: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Gemini API Key (aistudio.google.com)',
-                    border: OutlineInputBorder(),
-                  ),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _geminiCtrl,
+                        obscureText: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Gemini API Key (aistudio.google.com)',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    OutlinedButton(
+                      onPressed: _testingApi ? null : () => _testKey('gemini'),
+                      child: const Text('Uji'),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -272,6 +332,20 @@ class _SettingsPageState extends State<SettingsPage> {
           label: const Text('Simpan Semua Key & Token'),
         ),
         const SizedBox(height: 12),
+        if (!kIsWeb && Platform.isAndroid) ...[
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.video_settings),
+              title: const Text('Mesin Download YouTube (yt-dlp)'),
+              subtitle: const Text('Perbarui yt-dlp jika download YouTube gagal karena perubahan server.'),
+              trailing: FilledButton.tonal(
+                onPressed: _updatingYtDlp ? null : _updateYtDlp,
+                child: Text(_updatingYtDlp ? '...' : 'Update yt-dlp'),
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
         Card(
           child: Padding(
             padding: const EdgeInsets.all(16),

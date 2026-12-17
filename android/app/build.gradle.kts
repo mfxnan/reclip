@@ -43,6 +43,11 @@ android {
         targetSdk = 35
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+
+        // Strip unused x86/x86_64/armeabi-v7a native libs from FFmpegKit & youtubedl-android
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
     }
 
     signingConfigs {
@@ -80,6 +85,10 @@ kotlin {
     compilerOptions {
         jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
     }
+}
+
+dependencies {
+    implementation("io.github.junkfood02.youtubedl-android:library:0.17.2")
 }
 
 flutter {

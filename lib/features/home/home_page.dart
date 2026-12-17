@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -26,18 +28,70 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   final _urlCtrl = TextEditingController();
+  final _searchCtrl = TextEditingController();
+  final _manualStartCtrl = TextEditingController(text: '0');
+  final _manualDurCtrl = TextEditingController(text: '45');
+  final _manualHeadlineCtrl = TextEditingController();
+
+  String _mode = 'ai'; // 'ai' | 'manual' | 'download'
   String _speechEngine = 'groq'; // 'groq' | 'offline'
   String _aiProvider = 'gemini';
   String _framingMode = 'blur_bg';
   String _subtitlePreset = 'bold_pop';
+
+  bool _searching = false;
+  List<YouTubeSearchItem> _searchResults = [];
+  List<TranscriptSegment> _manualSrtSegments = [];
+  String? _manualSrtName;
+
   bool _isRunning = false;
-  String _statusText = 'Siap memproses video YouTube atau file lokal.';
+  String _statusText = 'Tempel link YouTube, cari video, atau pilih file lokal.';
   double? _progress;
 
   @override
   void dispose() {
     _urlCtrl.dispose();
+    _searchCtrl.dispose();
+    _manualStartCtrl.dispose();
+    _manualDurCtrl.dispose();
+    _manualHeadlineCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _searchYouTube() async {
+    final q = _searchCtrl.text.trim();
+    if (q.isEmpty) return;
+    setState(() {
+      _searching = true;
+      _searchResults = [];
+    });
+    try {
+      final results = await FfmpegPipeline.searchYouTube(q);
+      if (!mounted) return;
+      setState(() => _searchResults = results);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Pencarian gagal: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _searching = false);
+    }
+  }
+
+  Future<void> _pickManualSrt() async {
+    final files = await FilePicker.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['srt'],
+    );
+    if (files.isEmpty || files.first.path == null) return;
+    final content = await File(files.first.path!).readAsString();
+    final parsed = AiClient.parseSrt(content);
+    if (!mounted) return;
+    setState(() {
+      _manualSrtSegments = parsed;
+      _manualSrtName = '${files.first.name} (${parsed.length} baris)';
+    });
   }
 
   Future<void> _pickLocalVideo() async {
@@ -68,46 +122,48 @@ class _HomePageState extends State<HomePage> {
     final groqKey = prefs.getString('groq_api_key')?.trim() ?? '';
     final geminiKey = prefs.getString('gemini_api_key')?.trim() ?? '';
 
-    if (_speechEngine == 'groq' && groqKey.isEmpty) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Simpan Groq API Key di Pengaturan atau ganti ke Whisper Offline.'),
-        ),
-      );
-      return;
-    }
-    if (_speechEngine == 'offline' && !await OfflineModelManager.isModelReady()) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Unduh Model Whisper Offline di tab Pengaturan terlebih dahulu.'),
-        ),
-      );
-      return;
-    }
-    if (_aiProvider == 'gemini' && geminiKey.isEmpty) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Simpan Gemini API Key (gratis) di Pengaturan atau ganti ke Groq LLM.'),
-        ),
-      );
-      return;
-    }
-    if (_aiProvider == 'groq' && groqKey.isEmpty) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Simpan Groq API Key di Pengaturan.')),
-      );
-      return;
+    if (_mode == 'ai') {
+      if (_speechEngine == 'groq' && groqKey.isEmpty) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Simpan Groq API Key di Pengaturan, atau pakai mode Potong Manual / Whisper Offline.'),
+          ),
+        );
+        return;
+      }
+      if (_speechEngine == 'offline' && !await OfflineModelManager.isModelReady()) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Unduh Model Whisper Offline di tab Pengaturan terlebih dahulu.'),
+          ),
+        );
+        return;
+      }
+      if (_aiProvider == 'gemini' && geminiKey.isEmpty) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Simpan Gemini API Key di Pengaturan, atau pakai mode Potong Manual.'),
+          ),
+        );
+        return;
+      }
+      if (_aiProvider == 'groq' && groqKey.isEmpty) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Simpan Groq API Key di Pengaturan.')),
+        );
+        return;
+      }
     }
 
     setState(() {
       _isRunning = true;
       _progress = 0.05;
       _statusText = youtubeUrl != null
-          ? 'Mengunduh video YouTube...'
+          ? 'Mengunduh video YouTube (yt-dlp / multi-client)...'
           : 'Menyiapkan video lokal...';
     });
 
@@ -128,6 +184,87 @@ class _HomePageState extends State<HomePage> {
         title = sourceTitle ?? 'Video Lokal';
       }
 
+      if (_mode == 'download') {
+        final dur = double.tryParse(_manualDurCtrl.text.trim()) ?? 60.0;
+        await ReclipDb.instance.insertClip(
+          ClipRecord(
+            sourceTitle: title,
+            sourcePath: videoPath,
+            startSec: 0,
+            endSec: dur,
+            viralScore: 100,
+            headline: title,
+            caption: 'Video sumber diunduh dari YouTube.',
+            hashtags: '#reclip',
+            framingMode: _framingMode,
+            subtitlePreset: _subtitlePreset,
+            renderedPath: videoPath,
+            status: 'rendered',
+            createdAt: DateTime.now().toIso8601String(),
+          ),
+        );
+        if (!mounted) return;
+        setState(() {
+          _progress = 1.0;
+          _statusText = 'Berhasil mengunduh "$title"! Tersedia di tab Studio.';
+        });
+        widget.onClipsCreated();
+        return;
+      }
+
+      if (_mode == 'manual') {
+        final startSec =
+            (double.tryParse(_manualStartCtrl.text.trim()) ?? 0.0).clamp(0.0, 36000.0);
+        final durSec =
+            (double.tryParse(_manualDurCtrl.text.trim()) ?? 45.0).clamp(5.0, 180.0);
+        final endSec = startSec + durSec;
+        final headline = _manualHeadlineCtrl.text.trim();
+
+        if (!mounted) return;
+        setState(() {
+          _progress = 0.7;
+          _statusText = 'Merender klip manual 9:16 (${durSec.round()}s)...';
+        });
+
+        final outPath = await FfmpegPipeline.renderClip(
+          sourcePath: videoPath,
+          startSec: startSec,
+          endSec: endSec,
+          framingMode: _framingMode,
+          subtitlePreset: _subtitlePreset,
+          headline: headline,
+          segments: _manualSrtSegments,
+        );
+
+        await ReclipDb.instance.insertClip(
+          ClipRecord(
+            sourceTitle: title,
+            sourcePath: videoPath,
+            startSec: startSec,
+            endSec: endSec,
+            viralScore: 90,
+            headline: headline.isNotEmpty ? headline : title,
+            caption: 'Klip manual ${durSec.round()} detik',
+            hashtags: '#reclip #shorts',
+            framingMode: _framingMode,
+            subtitlePreset: _subtitlePreset,
+            segmentsJson: ClipRecord.encodeSegments(_manualSrtSegments),
+            renderedPath: outPath,
+            status: 'rendered',
+            createdAt: DateTime.now().toIso8601String(),
+          ),
+        );
+
+        if (!mounted) return;
+        setState(() {
+          _progress = 1.0;
+          _statusText = 'Selesai! Klip manual siap di tab Studio.';
+        });
+        widget.onClipsCreated();
+        return;
+      }
+
+      // Mode AI Auto-Clip
       final List<TranscriptSegment> segments;
       if (_speechEngine == 'offline') {
         if (!mounted) return;
@@ -147,7 +284,7 @@ class _HomePageState extends State<HomePage> {
         if (!mounted) return;
         setState(() {
           _progress = 0.45;
-          _statusText = 'Mengekstrak audio 16kHz (FFmpeg)...';
+          _statusText = 'Mengekstrak audio AAC 16kHz (FFmpeg)...';
         });
         final audioPath = await FfmpegPipeline.extractMono16kAudio(videoPath);
 
@@ -255,116 +392,229 @@ class _HomePageState extends State<HomePage> {
           ),
         const SizedBox(height: 8),
         Card(
+          child: ExpansionTile(
+            leading: const Icon(Icons.search),
+            title: const Text('Cari Video YouTube (Gratis)'),
+            subtitle: const Text('Cari video tanpa keluar aplikasi'),
+            childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _searchCtrl,
+                      decoration: const InputDecoration(
+                        hintText: 'Contoh: podcast bisnis indonesia',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                      onSubmitted: (_) => _searchYouTube(),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton(
+                    onPressed: _searching ? null : _searchYouTube,
+                    child: Text(_searching ? '...' : 'Cari'),
+                  ),
+                ],
+              ),
+              if (_searchResults.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                for (final item in _searchResults)
+                  ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(item.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                    subtitle: Text(
+                      '${item.author}${item.duration != null ? " • ${item.duration!.inMinutes}m" : ""}',
+                    ),
+                    trailing: const Icon(Icons.arrow_forward),
+                    onTap: () {
+                      setState(() {
+                        _urlCtrl.text = item.watchUrl;
+                        _searchResults = [];
+                      });
+                    },
+                  ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 8),
+        Card(
           child: Padding(
             padding: const EdgeInsets.all(16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  'Buat Klip Viral Otomatis',
-                  style: Theme.of(context).textTheme.titleMedium,
+                SegmentedButton<String>(
+                  segments: const [
+                    ButtonSegment(value: 'ai', label: Text('AI Auto'), icon: Icon(Icons.auto_awesome)),
+                    ButtonSegment(value: 'manual', label: Text('Manual'), icon: Icon(Icons.content_cut)),
+                    ButtonSegment(value: 'download', label: Text('Unduh'), icon: Icon(Icons.download)),
+                  ],
+                  selected: {_mode},
+                  onSelectionChanged: _isRunning
+                      ? null
+                      : (s) => setState(() => _mode = s.first),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 14),
                 TextField(
                   controller: _urlCtrl,
                   decoration: const InputDecoration(
-                    labelText: 'Link Video YouTube',
+                    labelText: 'Link Video YouTube (watch / shorts / youtu.be)',
                     hintText: 'https://www.youtube.com/watch?v=...',
                     border: OutlineInputBorder(),
                     prefixIcon: Icon(Icons.link),
                   ),
                 ),
-                const SizedBox(height: 12),
-                DropdownButtonFormField<String>(
-                  initialValue: _speechEngine,
-                  decoration: const InputDecoration(
-                    labelText: 'Mesin Transkripsi (Speech-to-Text)',
-                    border: OutlineInputBorder(),
-                  ),
-                  items: const [
-                    DropdownMenuItem(
-                      value: 'groq',
-                      child: Text('Groq Whisper Turbo (Online Gratis)'),
+                if (_mode == 'ai') ...[
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    initialValue: _speechEngine,
+                    decoration: const InputDecoration(
+                      labelText: 'Mesin Transkripsi (Speech-to-Text)',
+                      border: OutlineInputBorder(),
                     ),
-                    DropdownMenuItem(
-                      value: 'offline',
-                      child: Text('Whisper Tiny Offline (Tanpa Internet)'),
-                    ),
-                  ],
-                  onChanged: _isRunning
-                      ? null
-                      : (v) => setState(() => _speechEngine = v ?? 'groq'),
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      child: DropdownButtonFormField<String>(
-                        initialValue: _aiProvider,
-                        decoration: const InputDecoration(
-                          labelText: 'AI Otak (Gratis)',
-                          border: OutlineInputBorder(),
-                        ),
-                        items: const [
-                          DropdownMenuItem(value: 'gemini', child: Text('Gemini 2.5 Flash')),
-                          DropdownMenuItem(value: 'groq', child: Text('Groq Llama 3.3 70B')),
-                        ],
-                        onChanged: _isRunning
-                            ? null
-                            : (v) => setState(() => _aiProvider = v ?? 'gemini'),
+                    items: const [
+                      DropdownMenuItem(
+                        value: 'groq',
+                        child: Text('Groq Whisper Turbo (Online Gratis)'),
                       ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: DropdownButtonFormField<String>(
-                        initialValue: _framingMode,
-                        decoration: const InputDecoration(
-                          labelText: 'Framing 9:16',
-                          border: OutlineInputBorder(),
-                        ),
-                        items: const [
-                          DropdownMenuItem(value: 'blur_bg', child: Text('Blur Background')),
-                          DropdownMenuItem(value: 'smart_crop', child: Text('Smart Face Crop')),
-                        ],
-                        onChanged: _isRunning
-                            ? null
-                            : (v) => setState(() => _framingMode = v ?? 'blur_bg'),
+                      DropdownMenuItem(
+                        value: 'offline',
+                        child: Text('Whisper Tiny Offline (Tanpa Internet)'),
                       ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                DropdownButtonFormField<String>(
-                  initialValue: _subtitlePreset,
-                  decoration: const InputDecoration(
-                    labelText: 'Gaya Subtitle (.ass)',
-                    border: OutlineInputBorder(),
+                    ],
+                    onChanged: _isRunning
+                        ? null
+                        : (v) => setState(() => _speechEngine = v ?? 'groq'),
                   ),
-                  items: const [
-                    DropdownMenuItem(value: 'bold_pop', child: Text('Bold Pop (Kuning)')),
-                    DropdownMenuItem(value: 'classic', child: Text('Klasik (Putih Tebal)')),
-                    DropdownMenuItem(value: 'minimal', child: Text('Minimalis')),
-                  ],
-                  onChanged: _isRunning
-                      ? null
-                      : (v) => setState(() => _subtitlePreset = v ?? 'bold_pop'),
-                ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    initialValue: _aiProvider,
+                    decoration: const InputDecoration(
+                      labelText: 'AI Otak (Gratis)',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: const [
+                      DropdownMenuItem(value: 'gemini', child: Text('Gemini 2.5 Flash')),
+                      DropdownMenuItem(value: 'groq', child: Text('Groq Llama 3.3 70B')),
+                    ],
+                    onChanged: _isRunning
+                        ? null
+                        : (v) => setState(() => _aiProvider = v ?? 'gemini'),
+                  ),
+                ],
+                if (_mode == 'manual') ...[
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _manualStartCtrl,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                            labelText: 'Mulai (detik)',
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: TextField(
+                          controller: _manualDurCtrl,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                            labelText: 'Durasi (detik)',
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _manualHeadlineCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Headline Atas (Opsional)',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    onPressed: _isRunning ? null : _pickManualSrt,
+                    icon: const Icon(Icons.subtitles_outlined),
+                    label: Text(_manualSrtName ?? 'Import Subtitle .SRT (Opsional)'),
+                  ),
+                ],
+                if (_mode != 'download') ...[
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: DropdownButtonFormField<String>(
+                          initialValue: _framingMode,
+                          decoration: const InputDecoration(
+                            labelText: 'Framing 9:16',
+                            border: OutlineInputBorder(),
+                          ),
+                          items: const [
+                            DropdownMenuItem(value: 'blur_bg', child: Text('Blur Background')),
+                            DropdownMenuItem(value: 'smart_crop', child: Text('Smart Face Crop')),
+                          ],
+                          onChanged: _isRunning
+                              ? null
+                              : (v) => setState(() => _framingMode = v ?? 'blur_bg'),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: DropdownButtonFormField<String>(
+                          initialValue: _subtitlePreset,
+                          decoration: const InputDecoration(
+                            labelText: 'Gaya Subtitle',
+                            border: OutlineInputBorder(),
+                          ),
+                          items: const [
+                            DropdownMenuItem(value: 'bold_pop', child: Text('Bold Pop')),
+                            DropdownMenuItem(value: 'classic', child: Text('Klasik')),
+                            DropdownMenuItem(value: 'minimal', child: Text('Minimal')),
+                          ],
+                          onChanged: _isRunning
+                              ? null
+                              : (v) => setState(() => _subtitlePreset = v ?? 'bold_pop'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
                 const SizedBox(height: 16),
                 Row(
                   children: [
                     Expanded(
                       child: FilledButton.icon(
                         onPressed: _isRunning ? null : _startFromUrl,
-                        icon: const Icon(Icons.auto_awesome),
-                        label: const Text('Proses URL'),
+                        icon: Icon(
+                          _mode == 'download' ? Icons.download : Icons.auto_awesome,
+                        ),
+                        label: Text(
+                          _mode == 'download'
+                              ? 'Unduh YouTube'
+                              : _mode == 'manual'
+                                  ? 'Potong URL'
+                                  : 'Proses URL',
+                        ),
                       ),
                     ),
-                    const SizedBox(width: 10),
-                    OutlinedButton.icon(
-                      onPressed: _isRunning ? null : _pickLocalVideo,
-                      icon: const Icon(Icons.video_file_outlined),
-                      label: const Text('File Lokal'),
-                    ),
+                    if (_mode != 'download') ...[
+                      const SizedBox(width: 10),
+                      OutlinedButton.icon(
+                        onPressed: _isRunning ? null : _pickLocalVideo,
+                        icon: const Icon(Icons.video_file_outlined),
+                        label: const Text('File Lokal'),
+                      ),
+                    ],
                   ],
                 ),
               ],
@@ -384,7 +634,7 @@ class _HomePageState extends State<HomePage> {
                   LinearProgressIndicator(value: _isRunning ? _progress : 1.0),
                   const SizedBox(height: 8),
                 ],
-                Text(_statusText),
+                SelectableText(_statusText),
               ],
             ),
           ),

@@ -1,4 +1,5 @@
 import Flutter
+import Photos
 import UIKit
 import Vision
 
@@ -31,6 +32,40 @@ import Vision
         let centerX = Self.detectNormalizedFaceCenterX(imagePath: path)
         DispatchQueue.main.async {
           result(centerX)
+        }
+      }
+    }
+
+    let mediaChannel = FlutterMethodChannel(
+      name: "id.mfxnan.reclip/media",
+      binaryMessenger: messenger
+    )
+
+    mediaChannel.setMethodCallHandler { call, result in
+      guard call.method == "saveToGallery",
+            let args = call.arguments as? [String: Any],
+            let path = args["path"] as? String else {
+        result(FlutterError(code: "INVALID_ARGS", message: "path is required", details: nil))
+        return
+      }
+      let fileUrl = URL(fileURLWithPath: path)
+      PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+        guard status == .authorized || status == .limited else {
+          DispatchQueue.main.async {
+            result(FlutterError(code: "PERMISSION_DENIED", message: "Izin Foto ditolak.", details: nil))
+          }
+          return
+        }
+        PHPhotoLibrary.shared().performChanges({
+          PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: fileUrl)
+        }) { success, error in
+          DispatchQueue.main.async {
+            if success {
+              result("saved")
+            } else {
+              result(FlutterError(code: "GALLERY_ERROR", message: error?.localizedDescription, details: nil))
+            }
+          }
         }
       }
     }

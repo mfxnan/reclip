@@ -1,16 +1,53 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:ffmpeg_kit_flutter_new/ffmpeg_kit.dart';
 import 'package:ffmpeg_kit_flutter_new/return_code.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
 import '../ai/ai_client.dart';
 
+class YouTubeSearchItem {
+  final String id;
+  final String title;
+  final String author;
+  final Duration? duration;
+
+  const YouTubeSearchItem({
+    required this.id,
+    required this.title,
+    required this.author,
+    this.duration,
+  });
+
+  String get watchUrl => 'https://www.youtube.com/watch?v=$id';
+}
+
 class FfmpegPipeline {
   static const _visionChannel = MethodChannel('id.mfxnan.reclip/vision');
+  static const _ytdlpChannel = MethodChannel('id.mfxnan.reclip/ytdlp');
+  static const _mediaChannel = MethodChannel('id.mfxnan.reclip/media');
+
+  /// Extracts bundled Roboto-Bold.ttf to appDocuments/fonts/ so libass works on Android & iOS.
+  static Future<String> ensureBundledFontsDir() async {
+    final appDir = await getApplicationDocumentsDirectory();
+    final fontsDir = Directory(p.join(appDir.path, 'fonts'));
+    if (!await fontsDir.exists()) await fontsDir.create(recursive: true);
+
+    final fontFile = File(p.join(fontsDir.path, 'Roboto-Bold.ttf'));
+    if (!await fontFile.exists() || await fontFile.length() == 0) {
+      final data = await rootBundle.load('assets/fonts/Roboto-Bold.ttf');
+      await fontFile.writeAsBytes(
+        data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+      );
+    }
+    return fontsDir.path;
+  }
 
   /// Generates an ASS subtitle file with optional top headline banner.
   static String buildAssContent({
@@ -36,10 +73,10 @@ class FfmpegPipeline {
         'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
       )
       ..writeln(
-        'Style: Sub,Arial,$fontSize,$primaryColour,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,$outlineSize,2,2,60,60,340,1',
+        'Style: Sub,Roboto,$fontSize,$primaryColour,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,$outlineSize,2,2,60,60,340,1',
       )
       ..writeln(
-        'Style: Hook,Arial,62,&H00FFFFFF,&H00FFFFFF,&H00000000,&HB0000000,-1,0,0,0,100,100,0,0,3,16,0,8,60,60,210,1',
+        'Style: Hook,Roboto,62,&H00FFFFFF,&H00FFFFFF,&H00000000,&HB0000000,-1,0,0,0,100,100,0,0,3,16,0,8,60,60,210,1',
       )
       ..writeln()
       ..writeln('[Events]')
@@ -70,23 +107,30 @@ class FfmpegPipeline {
   static String buildVerticalFilterGraph({
     required String framingMode,
     required String assPath,
+    String? fontsDir,
     double faceCenterX = 0.5,
   }) {
-    final escapedAss = assPath.replaceAll("'", r"\'").replaceAll(':', r'\:');
+    final escapedAss = _escapeFilterPath(assPath);
+    final fontsArg = (fontsDir != null && fontsDir.isNotEmpty)
+        ? ":fontsdir='${_escapeFilterPath(fontsDir)}'"
+        : '';
+    final assFilter = "ass='$escapedAss'$fontsArg";
     final clampedX = faceCenterX.clamp(0.15, 0.85);
 
     if (framingMode == 'smart_crop') {
       return "crop=w='trunc(ih*9/16/2)*2':h='trunc(ih/2)*2':x='(iw-ow)*${clampedX.toStringAsFixed(3)}':y=0,"
-          "scale=1080:1920:flags=lanczos,setsar=1,ass='$escapedAss'";
+          'scale=1080:1920:flags=lanczos,setsar=1,$assFilter';
     }
 
-    // Default: blur_bg 1080x1920 safe for podcasts, screen recordings, & gameplay
     return 'split=2[back][front];'
         '[back]scale=1080:1920:force_original_aspect_ratio=increase,'
         'crop=1080:1920,boxblur=20:2[bg];'
         '[front]scale=1080:1920:force_original_aspect_ratio=decrease[fg];'
-        "[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1,ass='$escapedAss'";
+        '[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1,$assFilter';
   }
+
+  static String _escapeFilterPath(String raw) =>
+      raw.replaceAll(r'\', r'\\').replaceAll("'", r"\'").replaceAll(':', r'\:');
 
   static Future<double> detectFaceCenterXForTimestamp({
     required String videoPath,
@@ -112,13 +156,14 @@ class FfmpegPipeline {
     }
   }
 
+  /// Extracts compact mono 16kHz AAC (~14 MB/hour) so Groq Whisper stays under its 25 MB limit.
   static Future<String> extractMono16kAudio(String videoPath) async {
     final tmpDir = await getTemporaryDirectory();
     final outPath = p.join(
       tmpDir.path,
-      'audio_${DateTime.now().millisecondsSinceEpoch}.flac',
+      'audio_${DateTime.now().millisecondsSinceEpoch}.m4a',
     );
-    final cmd = '-y -i "$videoPath" -vn -ac 1 -ar 16000 -c:a flac "$outPath"';
+    final cmd = '-y -i "$videoPath" -vn -ac 1 -ar 16000 -c:a aac -b:a 32k "$outPath"';
     final session = await FFmpegKit.execute(cmd);
     final rc = await session.getReturnCode();
     if (!ReturnCode.isSuccess(rc)) {
@@ -158,6 +203,7 @@ class FfmpegPipeline {
     final outDir = Directory(p.join(appDir.path, 'clips'));
     if (!await outDir.exists()) await outDir.create(recursive: true);
 
+    final fontsDir = await ensureBundledFontsDir();
     final stamp = DateTime.now().millisecondsSinceEpoch;
     final assPath = p.join(outDir.path, 'sub_$stamp.ass');
     final outPath = p.join(outDir.path, 'reclip_$stamp.mp4');
@@ -182,6 +228,7 @@ class FfmpegPipeline {
     final vf = buildVerticalFilterGraph(
       framingMode: framingMode,
       assPath: assPath,
+      fontsDir: fontsDir,
       faceCenterX: faceX,
     );
 
@@ -199,31 +246,187 @@ class FfmpegPipeline {
     return outPath;
   }
 
+  static Future<String> saveToGallery(String videoPath) async {
+    final res = await _mediaChannel.invokeMethod<String>(
+      'saveToGallery',
+      {'path': videoPath},
+    );
+    return res ?? 'saved';
+  }
+
+  static Future<String> updateAndroidYtDlp() async {
+    if (kIsWeb || !Platform.isAndroid) {
+      return 'Hanya tersedia di Android';
+    }
+    final status = await _ytdlpChannel.invokeMethod<String>('updateYtDlp');
+    return status ?? 'DONE';
+  }
+
+  static Future<List<YouTubeSearchItem>> searchYouTube(String query) async {
+    final yt = YoutubeExplode();
+    try {
+      final results = await yt.search.search(query);
+      return results
+          .take(10)
+          .map(
+            (v) => YouTubeSearchItem(
+              id: v.id.value,
+              title: v.title,
+              author: v.author,
+              duration: v.duration,
+            ),
+          )
+          .toList();
+    } finally {
+      yt.close();
+    }
+  }
+
+  static Future<String> _fetchYouTubeTitleSafe(String videoId) async {
+    try {
+      final resp = await http
+          .get(
+            Uri.parse(
+              'https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=$videoId&format=json',
+            ),
+          )
+          .timeout(const Duration(seconds: 8));
+      if (resp.statusCode == 200) {
+        final data = jsonDecode(resp.body) as Map<String, dynamic>;
+        final title = data['title'] as String?;
+        if (title != null && title.trim().isNotEmpty) return title.trim();
+      }
+    } catch (_) {}
+    return 'YouTube_$videoId';
+  }
+
+  /// Downloads YouTube video reliably:
+  /// 1. On Android, uses bundled yt-dlp (youtubedl-android) first.
+  /// 2. Falls back to multi-client youtube_explode_dart (requireWatchPage: false) + FFmpeg muxing.
   static Future<({String title, String filePath})> downloadYouTubeVideo(
     String url, {
     void Function(double progress)? onProgress,
   }) async {
+    final videoId = VideoId.fromString(url.trim());
+    final title = await _fetchYouTubeTitleSafe(videoId.value);
+    final appDir = await getApplicationDocumentsDirectory();
+    final srcDir = Directory(p.join(appDir.path, 'sources'));
+    if (!await srcDir.exists()) await srcDir.create(recursive: true);
+
+    String? ytdlpError;
+    if (!kIsWeb && Platform.isAndroid) {
+      try {
+        onProgress?.call(0.15);
+        final res = await _ytdlpChannel.invokeMapMethod<String, dynamic>(
+          'download',
+          {'url': 'https://www.youtube.com/watch?v=${videoId.value}', 'outDir': srcDir.path},
+        );
+        final path = res?['filePath'] as String?;
+        if (path != null && await File(path).exists()) {
+          onProgress?.call(1.0);
+          return (title: title, filePath: path);
+        }
+      } catch (e) {
+        ytdlpError = e.toString();
+      }
+    }
+
+    // Fallback (and primary on iOS): Multi-client YoutubeExplode without WatchPage scraping
     final yt = YoutubeExplode();
     try {
-      final video = await yt.videos.get(url);
-      final manifest = await yt.videos.streamsClient.getManifest(video.id);
-      final muxed = manifest.muxed.sortByVideoQuality();
-      if (muxed.isEmpty) {
-        throw Exception('Stream muxed tidak tersedia untuk video ini.');
+      final clients = [
+        YoutubeApiClient.androidVr,
+        YoutubeApiClient.androidSdkless,
+        YoutubeApiClient.android,
+        YoutubeApiClient.ios,
+      ];
+
+      Object? lastErr;
+      for (final client in clients) {
+        try {
+          final manifest = await yt.videos.streamsClient.getManifest(
+            videoId,
+            ytClients: [client],
+            requireWatchPage: false,
+          );
+
+          if (manifest.muxed.isNotEmpty) {
+            final streamInfo = manifest.muxed.withHighestBitrate();
+            final outPath = p.join(srcDir.path, 'yt_${videoId.value}.mp4');
+            await _writeStreamToFile(
+              yt.videos.streamsClient.get(streamInfo),
+              outPath,
+              streamInfo.size.totalBytes,
+              onProgress,
+            );
+            return (title: title, filePath: outPath);
+          }
+
+          if (manifest.videoOnly.isNotEmpty && manifest.audioOnly.isNotEmpty) {
+            final mp4Videos = manifest.videoOnly
+                .where((v) => v.container == StreamContainer.mp4)
+                .toList();
+            final videoInfo = (mp4Videos.isNotEmpty ? mp4Videos : manifest.videoOnly)
+                .withHighestBitrate();
+            final m4aAudios = manifest.audioOnly
+                .where((a) => a.container == StreamContainer.mp4)
+                .toList();
+            final audioInfo = (m4aAudios.isNotEmpty ? m4aAudios : manifest.audioOnly)
+                .withHighestBitrate();
+
+            final vPath = p.join(srcDir.path, 'tmp_v_${videoId.value}.${videoInfo.container.name}');
+            final aPath = p.join(srcDir.path, 'tmp_a_${videoId.value}.${audioInfo.container.name}');
+            final outPath = p.join(srcDir.path, 'yt_${videoId.value}.mp4');
+
+            await _writeStreamToFile(
+              yt.videos.streamsClient.get(videoInfo),
+              vPath,
+              videoInfo.size.totalBytes,
+              (p0) => onProgress?.call(p0 * 0.7),
+            );
+            await _writeStreamToFile(
+              yt.videos.streamsClient.get(audioInfo),
+              aPath,
+              audioInfo.size.totalBytes,
+              (p0) => onProgress?.call(0.7 + p0 * 0.25),
+            );
+
+            final session = await FFmpegKit.execute(
+              '-y -i "$vPath" -i "$aPath" -c copy -movflags +faststart "$outPath"',
+            );
+            final rc = await session.getReturnCode();
+            if (await File(vPath).exists()) await File(vPath).delete();
+            if (await File(aPath).exists()) await File(aPath).delete();
+            if (ReturnCode.isSuccess(rc) && await File(outPath).exists()) {
+              onProgress?.call(1.0);
+              return (title: title, filePath: outPath);
+            }
+          }
+        } catch (e) {
+          lastErr = e;
+        }
       }
-      final streamInfo = muxed.last;
-      final stream = yt.videos.streamsClient.get(streamInfo);
 
-      final appDir = await getApplicationDocumentsDirectory();
-      final srcDir = Directory(p.join(appDir.path, 'sources'));
-      if (!await srcDir.exists()) await srcDir.create(recursive: true);
+      throw Exception(
+        'Gagal mengunduh YouTube ($title). '
+        '${ytdlpError != null ? "yt-dlp: $ytdlpError | " : ""}'
+        'Fallback: $lastErr',
+      );
+    } finally {
+      yt.close();
+    }
+  }
 
-      final filePath = p.join(srcDir.path, 'yt_${video.id.value}.mp4');
-      final file = File(filePath);
-      final sink = file.openWrite();
-
-      final totalBytes = streamInfo.size.totalBytes;
-      var downloaded = 0;
+  static Future<void> _writeStreamToFile(
+    Stream<List<int>> stream,
+    String filePath,
+    int totalBytes,
+    void Function(double progress)? onProgress,
+  ) async {
+    final file = File(filePath);
+    final sink = file.openWrite();
+    var downloaded = 0;
+    try {
       await for (final chunk in stream) {
         sink.add(chunk);
         downloaded += chunk.length;
@@ -232,10 +435,8 @@ class FfmpegPipeline {
         }
       }
       await sink.flush();
-      await sink.close();
-      return (title: video.title, filePath: filePath);
     } finally {
-      yt.close();
+      await sink.close();
     }
   }
 

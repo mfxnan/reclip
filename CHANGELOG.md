@@ -2,6 +2,15 @@
 
 Semua perubahan penting pada **Reclip** dicatat di sini dan otomatis ditampilkan pada GitHub Releases serta popup **Cek Update** di dalam aplikasi.
 
+## [0.3.0] - 2026-12-16
+### Perbaikan Kritis & Fitur Baru
+- **Perbaikan Download YouTube (`yt-dlp` + Multi-Client Fallback):** Menambahkan `youtubedl-android` (`yt-dlp` + Python runtime) di Android beserta tombol **Update yt-dlp** di Pengaturan, serta memperbaiki `youtube_explode_dart` agar memakai `requireWatchPage: false` + auto-merge stream `videoOnly + audioOnly` via FFmpeg (mengatasi error HTTP 403 & WatchPage).
+- **Perbaikan Subtitle `.ass` (`libass`):** Membundel font `Roboto-Bold.ttf` dan parameter `fontsdir` sehingga subtitle & headline banner tampil tajam di Android maupun iOS.
+- **Bisa Dipakai Tanpa API Key (Mode Potong Manual & Unduh Video):** Menambahkan mode **Manual** (potong detik mulai/durasi + opsional import `.srt`), mode **Unduh Saja**, serta fitur **Cari Video YouTube** langsung di Beranda.
+- **Simpan ke Galeri:** Ekspor hasil klip `9:16` langsung ke Galeri HP (`Movies/Reclip` di Android MediaStore & Photos di iOS).
+- **Ukuran APK Lebih Ringkas & Audio Aman:** Menambahkan `abiFilters` `arm64-v8a` di Gradle dan kompresi audio Groq Whisper ke AAC 32kbps (~14 MB/jam agar aman dari batas 25 MB).
+- **Uji Koneksi API Key & Jadwal Kustom:** Tombol **Uji** key Groq/Gemini di Pengaturan, pemilih tanggal/jam jadwal di Studio, dan tombol **Jalankan Antrean Jatuh Tempo** di Jadwal.
+
 ## [0.2.0] - 2026-12-16
 ### Pembaruan & Fitur Baru
 - **Ukuran APK Lebih Kecil (~75 MB):** Build Android kini dikhususkan untuk arsitektur `arm64-v8a` (`--target-platform android-arm64`) dengan tetap menjaga `versionCode` konsisten untuk timpa update tanpa uninstall.
