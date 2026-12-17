@@ -145,7 +145,7 @@ class OfflineWhisperService {
   /// Runs Silero VAD + Whisper Tiny int8 offline transcription inside a background Isolate.
   static Future<List<TranscriptSegment>> transcribeWav({
     required String wavPath,
-    String language = 'id',
+    String language = 'auto',
   }) async {
     final ready = await OfflineModelManager.isModelReady();
     if (!ready) {
@@ -159,6 +159,7 @@ class OfflineWhisperService {
     final decoderPath = p.join(dir.path, 'tiny-decoder.int8.onnx');
     final tokensPath = p.join(dir.path, 'tiny-tokens.txt');
     final vadPath = p.join(dir.path, 'silero_vad.onnx');
+    final whisperLang = language == 'auto' ? '' : language;
 
     final rawSegments = await Isolate.run(() {
       sherpa_onnx.initBindings();
@@ -174,7 +175,7 @@ class OfflineWhisperService {
             whisper: sherpa_onnx.OfflineWhisperModelConfig(
               encoder: encoderPath,
               decoder: decoderPath,
-              language: language,
+              language: whisperLang,
               task: 'transcribe',
             ),
             tokens: tokensPath,

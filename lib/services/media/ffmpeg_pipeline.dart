@@ -49,7 +49,7 @@ class FfmpegPipeline {
     return fontsDir.path;
   }
 
-  /// Generates an ASS subtitle file with optional top headline banner.
+  /// Generates an ASS subtitle file with word-wrapped headline banner and short readable subtitle chunks.
   static String buildAssContent({
     required List<TranscriptSegment> segments,
     required double clipStartSec,
@@ -57,26 +57,26 @@ class FfmpegPipeline {
     required String headline,
     String preset = 'bold_pop',
   }) {
-    final fontSize = preset == 'minimal' ? 54 : 68;
+    final fontSize = preset == 'minimal' ? 46 : 54;
     final primaryColour = preset == 'bold_pop' ? '&H0000FFFF' : '&H00FFFFFF';
-    final outlineSize = preset == 'minimal' ? 3 : 5;
+    final outlineSize = preset == 'minimal' ? 3 : 4;
 
     final buffer = StringBuffer()
       ..writeln('[Script Info]')
       ..writeln('ScriptType: v4.00+')
       ..writeln('PlayResX: 1080')
       ..writeln('PlayResY: 1920')
-      ..writeln('WrapStyle: 2')
+      ..writeln('WrapStyle: 0')
       ..writeln()
       ..writeln('[V4+ Styles]')
       ..writeln(
         'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
       )
       ..writeln(
-        'Style: Sub,Roboto,$fontSize,$primaryColour,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,$outlineSize,2,2,60,60,340,1',
+        'Style: Sub,Roboto,$fontSize,$primaryColour,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,$outlineSize,2,2,80,80,320,1',
       )
       ..writeln(
-        'Style: Hook,Roboto,62,&H00FFFFFF,&H00FFFFFF,&H00000000,&HB0000000,-1,0,0,0,100,100,0,0,3,16,0,8,60,60,210,1',
+        'Style: Hook,Roboto,48,&H00FFFFFF,&H00FFFFFF,&H00000000,&HB0000000,-1,0,0,0,100,100,0,0,3,14,0,8,80,80,190,1',
       )
       ..writeln()
       ..writeln('[Events]')
@@ -86,8 +86,9 @@ class FfmpegPipeline {
 
     final clipDuration = (clipEndSec - clipStartSec).clamp(1.0, 600.0);
     if (headline.trim().isNotEmpty) {
+      final wrappedHeadline = _wrapAssLines(headline.trim().toUpperCase(), maxChars: 24);
       buffer.writeln(
-        'Dialogue: 1,0:00:00.00,${_formatAssTime(clipDuration)},Hook,,0,0,0,,${_escapeAss(headline.toUpperCase())}',
+        'Dialogue: 1,0:00:00.00,${_formatAssTime(clipDuration)},Hook,,0,0,0,,${_escapeAss(wrappedHeadline)}',
       );
     }
 
@@ -96,11 +97,79 @@ class FfmpegPipeline {
       final relStart = (seg.startSec - clipStartSec).clamp(0.0, clipDuration);
       final relEnd = (seg.endSec - clipStartSec).clamp(0.0, clipDuration);
       if (relEnd <= relStart) continue;
-      buffer.writeln(
-        'Dialogue: 0,${_formatAssTime(relStart)},${_formatAssTime(relEnd)},Sub,,0,0,0,,${_escapeAss(seg.text)}',
+
+      final chunks = _splitIntoTimedChunks(
+        text: seg.text,
+        startSec: relStart,
+        endSec: relEnd,
+        maxWordsPerChunk: 6,
       );
+
+      for (final chunk in chunks) {
+        final wrapped = _wrapAssLines(chunk.text, maxChars: 26);
+        buffer.writeln(
+          'Dialogue: 0,${_formatAssTime(chunk.startSec)},${_formatAssTime(chunk.endSec)},Sub,,0,0,0,,${_escapeAss(wrapped)}',
+        );
+      }
     }
     return buffer.toString();
+  }
+
+  static List<TranscriptSegment> _splitIntoTimedChunks({
+    required String text,
+    required double startSec,
+    required double endSec,
+    int maxWordsPerChunk = 6,
+  }) {
+    final words = text.trim().split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
+    if (words.length <= maxWordsPerChunk) {
+      return [TranscriptSegment(startSec: startSec, endSec: endSec, text: words.join(' '))];
+    }
+
+    final totalDuration = endSec - startSec;
+    final totalChars = words.fold<int>(0, (sum, w) => sum + w.length).clamp(1, 100000);
+    final result = <TranscriptSegment>[];
+    var cursorSec = startSec;
+
+    for (var i = 0; i < words.length; i += maxWordsPerChunk) {
+      final slice = words.sublist(
+        i,
+        (i + maxWordsPerChunk < words.length) ? i + maxWordsPerChunk : words.length,
+      );
+      final sliceChars = slice.fold<int>(0, (sum, w) => sum + w.length);
+      final isLast = i + maxWordsPerChunk >= words.length;
+      final nextSec = isLast ? endSec : cursorSec + totalDuration * (sliceChars / totalChars);
+      if (nextSec > cursorSec) {
+        result.add(
+          TranscriptSegment(
+            startSec: cursorSec,
+            endSec: nextSec,
+            text: slice.join(' '),
+          ),
+        );
+      }
+      cursorSec = nextSec;
+    }
+    return result;
+  }
+
+  static String _wrapAssLines(String text, {int maxChars = 26}) {
+    final words = text.trim().split(RegExp(r'\s+'));
+    if (words.isEmpty) return '';
+    final lines = <String>[];
+    var current = StringBuffer();
+    for (final word in words) {
+      if (current.isEmpty) {
+        current.write(word);
+      } else if (current.length + 1 + word.length <= maxChars) {
+        current.write(' $word');
+      } else {
+        lines.add(current.toString());
+        current = StringBuffer(word);
+      }
+    }
+    if (current.isNotEmpty) lines.add(current.toString());
+    return lines.join('\n');
   }
 
   /// Builds FFmpeg filter_complex string for 1080x1920 vertical rendering.

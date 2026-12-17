@@ -36,6 +36,8 @@ class _HomePageState extends State<HomePage> {
   String _mode = 'ai'; // 'ai' | 'manual' | 'download'
   String _speechEngine = 'groq'; // 'groq' | 'offline'
   String _aiProvider = 'gemini';
+  String _audioLang = 'auto'; // 'auto' | 'id' | 'en'
+  String _subtitleLang = 'id'; // 'id' | 'original' | 'en'
   String _framingMode = 'blur_bg';
   String _subtitlePreset = 'bold_pop';
 
@@ -265,7 +267,7 @@ class _HomePageState extends State<HomePage> {
       }
 
       // Mode AI Auto-Clip
-      final List<TranscriptSegment> segments;
+      List<TranscriptSegment> segments;
       if (_speechEngine == 'offline') {
         if (!mounted) return;
         setState(() {
@@ -276,10 +278,13 @@ class _HomePageState extends State<HomePage> {
 
         if (!mounted) return;
         setState(() {
-          _progress = 0.58;
+          _progress = 0.56;
           _statusText = 'Transkripsi lokal (Silero VAD + Whisper Tiny)...';
         });
-        segments = await OfflineWhisperService.transcribeWav(wavPath: wavPath);
+        segments = await OfflineWhisperService.transcribeWav(
+          wavPath: wavPath,
+          language: _audioLang,
+        );
       } else {
         if (!mounted) return;
         setState(() {
@@ -290,17 +295,35 @@ class _HomePageState extends State<HomePage> {
 
         if (!mounted) return;
         setState(() {
-          _progress = 0.6;
+          _progress = 0.56;
           _statusText = 'Transkripsi ucapan via Groq Whisper Turbo...';
         });
         segments = await AiClient.transcribeWithGroq(
           audioPath: audioPath,
           groqApiKey: groqKey,
+          language: _audioLang,
         );
       }
 
       if (segments.isEmpty) {
         throw Exception('Tidak ada ucapan yang berhasil dikenali dari audio.');
+      }
+
+      final activeKey = _aiProvider == 'gemini' ? geminiKey : groqKey;
+      if (_subtitleLang != 'original') {
+        if (!mounted) return;
+        setState(() {
+          _progress = 0.68;
+          _statusText = _subtitleLang == 'id'
+              ? 'Menerjemahkan subtitle ke Bahasa Indonesia...'
+              : 'Menerjemahkan subtitle ke English...';
+        });
+        segments = await AiClient.translateSegments(
+          segments: segments,
+          targetLanguage: _subtitleLang,
+          provider: _aiProvider,
+          apiKey: activeKey,
+        );
       }
 
       if (!mounted) return;
@@ -311,7 +334,7 @@ class _HomePageState extends State<HomePage> {
       final moments = await AiClient.analyzeMoments(
         segments: segments,
         provider: _aiProvider,
-        apiKey: _aiProvider == 'gemini' ? geminiKey : groqKey,
+        apiKey: activeKey,
       );
 
       if (moments.isEmpty) {
@@ -504,6 +527,48 @@ class _HomePageState extends State<HomePage> {
                     onChanged: _isRunning
                         ? null
                         : (v) => setState(() => _aiProvider = v ?? 'gemini'),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: DropdownButtonFormField<String>(
+                          isExpanded: true,
+                          initialValue: _audioLang,
+                          decoration: const InputDecoration(
+                            labelText: 'Bahasa Video',
+                            border: OutlineInputBorder(),
+                          ),
+                          items: const [
+                            DropdownMenuItem(value: 'auto', child: Text('Auto', overflow: TextOverflow.ellipsis)),
+                            DropdownMenuItem(value: 'id', child: Text('Indonesia', overflow: TextOverflow.ellipsis)),
+                            DropdownMenuItem(value: 'en', child: Text('English', overflow: TextOverflow.ellipsis)),
+                          ],
+                          onChanged: _isRunning
+                              ? null
+                              : (v) => setState(() => _audioLang = v ?? 'auto'),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: DropdownButtonFormField<String>(
+                          isExpanded: true,
+                          initialValue: _subtitleLang,
+                          decoration: const InputDecoration(
+                            labelText: 'Bahasa Subtitle',
+                            border: OutlineInputBorder(),
+                          ),
+                          items: const [
+                            DropdownMenuItem(value: 'id', child: Text('Indonesia', overflow: TextOverflow.ellipsis)),
+                            DropdownMenuItem(value: 'original', child: Text('Sesuai Video', overflow: TextOverflow.ellipsis)),
+                            DropdownMenuItem(value: 'en', child: Text('English', overflow: TextOverflow.ellipsis)),
+                          ],
+                          onChanged: _isRunning
+                              ? null
+                              : (v) => setState(() => _subtitleLang = v ?? 'id'),
+                        ),
+                      ),
+                    ],
                   ),
                 ],
                 if (_mode == 'manual') ...[

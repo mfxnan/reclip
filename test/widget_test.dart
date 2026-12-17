@@ -43,19 +43,25 @@ void main() {
     expect(decoded.first.text, 'Tes offline');
   });
 
-  test('FfmpegPipeline builds ASS subtitle and 9:16 filtergraph', () {
+  test('FfmpegPipeline builds wrapped ASS subtitle and 9:16 filtergraph', () {
     final ass = FfmpegPipeline.buildAssContent(
       segments: const [
-        TranscriptSegment(startSec: 10.0, endSec: 13.5, text: 'Halo dunia'),
+        TranscriptSegment(
+          startSec: 10.0,
+          endSec: 18.0,
+          text: 'Setelah tiga belas tahun menunggu akhirnya game legendaris ini rilis juga untuk semua gamer',
+        ),
       ],
       clipStartSec: 10.0,
       clipEndSec: 45.0,
-      headline: 'Rahasia Sukses',
+      headline: '13 TAHUN MENUNGGU GTA 6 AKHIRNYA RILIS RESMI',
       preset: 'bold_pop',
     );
     expect(ass, contains('PlayResX: 1080'));
-    expect(ass, contains('RAHASIA SUKSES'));
-    expect(ass, contains('Halo dunia'));
+    expect(ass, contains('WrapStyle: 0'));
+    expect(ass, contains(r'13 TAHUN MENUNGGU GTA 6\N'));
+    expect(ass, contains(r'Setelah tiga belas tahun\Nmenunggu akhirnya'));
+    expect(ass, contains('semua gamer'));
 
     final blurVf = FfmpegPipeline.buildVerticalFilterGraph(
       framingMode: 'blur_bg',

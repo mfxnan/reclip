@@ -108,10 +108,11 @@ class AiClient {
       int.parse(ms) / 1000.0;
 
   /// Transcribes 16kHz audio using Groq Free Tier Whisper with automatic model fallback.
+  /// Pass [language] = 'auto' to let Whisper detect the spoken language automatically.
   static Future<List<TranscriptSegment>> transcribeWithGroq({
     required String audioPath,
     required String groqApiKey,
-    String language = 'id',
+    String language = 'auto',
   }) async {
     final fileSize = await File(audioPath).length();
     if (fileSize > 24 * 1024 * 1024) {
@@ -129,8 +130,11 @@ class AiClient {
         ..headers['Authorization'] = 'Bearer ${groqApiKey.trim()}'
         ..fields['model'] = model
         ..fields['response_format'] = 'verbose_json'
-        ..fields['language'] = language
         ..files.add(await http.MultipartFile.fromPath('file', audioPath));
+
+      if (language != 'auto' && language.trim().isNotEmpty) {
+        request.fields['language'] = language.trim();
+      }
 
       final streamed = await request.send();
       final body = await streamed.stream.bytesToString();
@@ -154,6 +158,75 @@ class AiClient {
       if (streamed.statusCode != 404 && streamed.statusCode != 400) break;
     }
     throw lastErr ?? Exception('Groq Whisper gagal.');
+  }
+
+  /// Translates transcript segments to target language ('id' or 'en') while preserving timestamps.
+  static Future<List<TranscriptSegment>> translateSegments({
+    required List<TranscriptSegment> segments,
+    required String targetLanguage,
+    required String provider, // 'gemini' | 'groq'
+    required String apiKey,
+  }) async {
+    if (segments.isEmpty || targetLanguage == 'original') return segments;
+
+    final langName = targetLanguage == 'id' ? 'Bahasa Indonesia alami' : 'natural English';
+    final result = <TranscriptSegment>[];
+
+    // Translate in batches of 35 segments to stay safely under token limits
+    for (var i = 0; i < segments.length; i += 35) {
+      final batch = segments.sublist(
+        i,
+        (i + 35 < segments.length) ? i + 35 : segments.length,
+      );
+      final numbered = [
+        for (var j = 0; j < batch.length; j++) {'i': j, 't': batch[j].text},
+      ];
+      final prompt = '''
+Terjemahkan teks subtitle berikut ke dalam $langName secara ringkas dan natural untuk video pendek.
+Balas HANYA JSON array valid dengan format persis:
+[{"i": 0, "t": "hasil terjemahan"}]
+
+Data:
+${jsonEncode(numbered)}
+''';
+      try {
+        final raw = provider == 'gemini'
+            ? await _callGeminiWithFallback(apiKey: apiKey.trim(), prompt: prompt)
+            : await _callGroqChatWithFallback(apiKey: apiKey.trim(), prompt: prompt);
+        final cleaned = raw
+            .replaceAll(RegExp(r'^```json\s*', multiLine: true), '')
+            .replaceAll(RegExp(r'^```\s*', multiLine: true), '')
+            .trim();
+        final sIdx = cleaned.indexOf('[');
+        final eIdx = cleaned.lastIndexOf(']');
+        if (sIdx == -1 || eIdx <= sIdx) {
+          result.addAll(batch);
+          continue;
+        }
+        final translatedList =
+            (jsonDecode(cleaned.substring(sIdx, eIdx + 1)) as List<dynamic>)
+                .cast<Map<String, dynamic>>();
+        final map = <int, String>{
+          for (final item in translatedList)
+            if (item['i'] is num && item['t'] is String)
+              (item['i'] as num).toInt(): (item['t'] as String).trim(),
+        };
+        for (var j = 0; j < batch.length; j++) {
+          final seg = batch[j];
+          final t = map[j];
+          result.add(
+            TranscriptSegment(
+              startSec: seg.startSec,
+              endSec: seg.endSec,
+              text: (t != null && t.isNotEmpty) ? t : seg.text,
+            ),
+          );
+        }
+      } catch (_) {
+        result.addAll(batch);
+      }
+    }
+    return result;
   }
 
   /// Selects viral 30-89s clips with hook headlines & captions using Gemini or Groq with model fallback.

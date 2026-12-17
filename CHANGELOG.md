@@ -2,6 +2,11 @@
 
 Semua perubahan penting pada **Reclip** dicatat di sini dan otomatis ditampilkan pada GitHub Releases serta popup **Cek Update** di dalam aplikasi.
 
+## [0.3.2] - 2026-12-17
+### Perbaikan Teks & Bahasa Subtitle
+- **Fix Tulisan Melebar Keluar Layar:** Mengubah `.ass` dari `WrapStyle: 2` (non-wrap) ke `WrapStyle: 0`, menambahkan margin aman `80px`, ukuran font proporsional (`48`/`54`), *auto word-wrap* headline, serta pemecah subtitle menjadi potongan pendek maks 6 kata agar selalu rapi di dalam layar `1080x1920`.
+- **Auto-Detect Bahasa Video & Terjemahan Subtitle ke Indonesia:** Menambahkan opsi **Bahasa Video** (`Deteksi Auto` / `Indonesia` / `English`) dan **Bahasa Subtitle** (`Indonesia (Translate)` / `Sesuai Video` / `English`) menggunakan AI gratis (Gemini/Groq), sehingga video berbahasa Inggris tetap mendapat subtitle bahasa Indonesia yang serasi dengan headline.
+
 ## [0.3.1] - 2026-12-17
 ### Perbaikan Kritis AI & iOS Build
 - **Update Model AI Aktif + Auto-Fallback:** Memperbarui model default **Gemini** (`gemini-3.5-flash` / `gemini-3.5-flash-lite` / `gemini-flash-latest`) dan **Groq** (`openai/gpt-oss-120b` / `qwen/qwen3.8-27b` / `openai/gpt-oss-20b`) beserta fallback otomatis, serta `whisper-large-v3-turbo` → `whisper-large-v3` agar tidak terkena error `404 model_not_found`.
