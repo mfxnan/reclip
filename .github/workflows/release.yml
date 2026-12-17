@@ -183,7 +183,7 @@ jobs:
 
   build-ios:
     needs: [resolve-meta, publish-android]
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 45
     outputs:
       ipa_name: ${{ steps.build.outputs.ipa_name }}

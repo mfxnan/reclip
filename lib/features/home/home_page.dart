@@ -498,8 +498,8 @@ class _HomePageState extends State<HomePage> {
                       border: OutlineInputBorder(),
                     ),
                     items: const [
-                      DropdownMenuItem(value: 'gemini', child: Text('Gemini 2.5 Flash')),
-                      DropdownMenuItem(value: 'groq', child: Text('Groq Llama 3.3 70B')),
+                      DropdownMenuItem(value: 'gemini', child: Text('Gemini 3.5 Flash (Free)')),
+                      DropdownMenuItem(value: 'groq', child: Text('Groq GPT-OSS 120B (Free)')),
                     ],
                     onChanged: _isRunning
                         ? null

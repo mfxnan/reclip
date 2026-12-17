@@ -2,6 +2,11 @@
 
 Semua perubahan penting pada **Reclip** dicatat di sini dan otomatis ditampilkan pada GitHub Releases serta popup **Cek Update** di dalam aplikasi.
 
+## [0.3.1] - 2026-12-17
+### Perbaikan Kritis AI & iOS Build
+- **Update Model AI Aktif + Auto-Fallback:** Memperbarui model default **Gemini** (`gemini-3.5-flash` / `gemini-3.5-flash-lite` / `gemini-flash-latest`) dan **Groq** (`openai/gpt-oss-120b` / `qwen/qwen3.8-27b` / `openai/gpt-oss-20b`) beserta fallback otomatis, serta `whisper-large-v3-turbo` → `whisper-large-v3` agar tidak terkena error `404 model_not_found`.
+- **Perbaikan Build iOS `.ipa`:** Memakai runner `macos-latest` (Xcode terbaru) untuk kompatibilitas `video_player_avfoundation` Swift.
+
 ## [0.3.0] - 2026-12-16
 ### Perbaikan Kritis & Fitur Baru
 - **Perbaikan Download YouTube (`yt-dlp` + Multi-Client Fallback):** Menambahkan `youtubedl-android` (`yt-dlp` + Python runtime) di Android beserta tombol **Update yt-dlp** di Pengaturan, serta memperbaiki `youtube_explode_dart` agar memakai `requireWatchPage: false` + auto-merge stream `videoOnly + audioOnly` via FFmpeg (mengatasi error HTTP 403 & WatchPage).

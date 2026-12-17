@@ -42,33 +42,38 @@ class ViralMomentProposal {
 
 class AiClient {
   static Future<String> testGroqKey(String apiKey) async {
+    final cleanKey = apiKey.trim();
+    if (cleanKey.isEmpty) throw Exception('Groq API Key masih kosong.');
     final resp = await http.get(
       Uri.parse('https://api.groq.com/openai/v1/models'),
-      headers: {'Authorization': 'Bearer ${apiKey.trim()}'},
+      headers: {'Authorization': 'Bearer $cleanKey'},
     );
-    if (resp.statusCode == 200) return 'Groq API terhubung (OK).';
+    if (resp.statusCode == 200) {
+      final data = jsonDecode(resp.body) as Map<String, dynamic>;
+      final models = (data['data'] as List<dynamic>? ?? [])
+          .map((m) => (m as Map<String, dynamic>)['id'] as String? ?? '')
+          .where((id) => id.isNotEmpty)
+          .toList();
+      final active = AppConfig.groqChatFallbackModels
+          .firstWhere((m) => models.contains(m), orElse: () => models.firstOrNull ?? '-');
+      return 'Groq API terhubung (OK • Model aktif: $active).';
+    }
     throw HttpException('Groq gagal (HTTP ${resp.statusCode}): ${resp.body}');
   }
 
   static Future<String> testGeminiKey(String apiKey) async {
-    final uri = Uri.parse(
-      '${AppConfig.geminiBaseUrl}/${AppConfig.defaultGeminiModel}:generateContent?key=${apiKey.trim()}',
-    );
-    final resp = await http.post(
-      uri,
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({
-        'contents': [
-          {
-            'parts': [
-              {'text': 'Balas OK'}
-            ]
-          }
-        ],
-      }),
-    );
-    if (resp.statusCode == 200) return 'Gemini API terhubung (OK).';
-    throw HttpException('Gemini gagal (HTTP ${resp.statusCode}): ${resp.body}');
+    final cleanKey = apiKey.trim();
+    if (cleanKey.isEmpty) throw Exception('Gemini API Key masih kosong.');
+    Exception? lastErr;
+    for (final model in AppConfig.geminiFallbackModels) {
+      try {
+        await _callGeminiModel(apiKey: cleanKey, model: model, prompt: 'Balas OK');
+        return 'Gemini API terhubung (OK • Model aktif: $model).';
+      } catch (e) {
+        lastErr = e is Exception ? e : Exception(e.toString());
+      }
+    }
+    throw lastErr ?? Exception('Gemini gagal terhubung.');
   }
 
   /// Parses standard .srt subtitle file for manual mode without AI.
@@ -102,7 +107,7 @@ class AiClient {
       int.parse(s) +
       int.parse(ms) / 1000.0;
 
-  /// Transcribes 16kHz audio using Groq Free Tier Whisper Turbo.
+  /// Transcribes 16kHz audio using Groq Free Tier Whisper with automatic model fallback.
   static Future<List<TranscriptSegment>> transcribeWithGroq({
     required String audioPath,
     required String groqApiKey,
@@ -115,39 +120,43 @@ class AiClient {
       );
     }
 
-    final request = http.MultipartRequest(
-      'POST',
-      Uri.parse(AppConfig.groqWhisperUrl),
-    )
-      ..headers['Authorization'] = 'Bearer $groqApiKey'
-      ..fields['model'] = AppConfig.defaultGroqWhisperModel
-      ..fields['response_format'] = 'verbose_json'
-      ..fields['language'] = language
-      ..files.add(await http.MultipartFile.fromPath('file', audioPath));
+    Exception? lastErr;
+    for (final model in AppConfig.groqWhisperFallbackModels) {
+      final request = http.MultipartRequest(
+        'POST',
+        Uri.parse(AppConfig.groqWhisperUrl),
+      )
+        ..headers['Authorization'] = 'Bearer ${groqApiKey.trim()}'
+        ..fields['model'] = model
+        ..fields['response_format'] = 'verbose_json'
+        ..fields['language'] = language
+        ..files.add(await http.MultipartFile.fromPath('file', audioPath));
 
-    final streamed = await request.send();
-    final body = await streamed.stream.bytesToString();
-    if (streamed.statusCode != 200) {
-      throw HttpException('Groq Whisper HTTP ${streamed.statusCode}: $body');
+      final streamed = await request.send();
+      final body = await streamed.stream.bytesToString();
+      if (streamed.statusCode == 200) {
+        final decoded = jsonDecode(body) as Map<String, dynamic>;
+        final rawSegments = (decoded['segments'] as List<dynamic>? ?? [])
+            .cast<Map<String, dynamic>>();
+
+        return rawSegments
+            .map(
+              (s) => TranscriptSegment(
+                startSec: (s['start'] as num?)?.toDouble() ?? 0.0,
+                endSec: (s['end'] as num?)?.toDouble() ?? 0.0,
+                text: (s['text'] as String? ?? '').trim(),
+              ),
+            )
+            .where((s) => s.text.isNotEmpty && s.endSec > s.startSec)
+            .toList();
+      }
+      lastErr = HttpException('Groq Whisper ($model) HTTP ${streamed.statusCode}: $body');
+      if (streamed.statusCode != 404 && streamed.statusCode != 400) break;
     }
-
-    final decoded = jsonDecode(body) as Map<String, dynamic>;
-    final rawSegments = (decoded['segments'] as List<dynamic>? ?? [])
-        .cast<Map<String, dynamic>>();
-
-    return rawSegments
-        .map(
-          (s) => TranscriptSegment(
-            startSec: (s['start'] as num?)?.toDouble() ?? 0.0,
-            endSec: (s['end'] as num?)?.toDouble() ?? 0.0,
-            text: (s['text'] as String? ?? '').trim(),
-          ),
-        )
-        .where((s) => s.text.isNotEmpty && s.endSec > s.startSec)
-        .toList();
+    throw lastErr ?? Exception('Groq Whisper gagal.');
   }
 
-  /// Selects viral 30-89s clips with hook headlines & captions using Gemini Free Tier or Groq LLM.
+  /// Selects viral 30-89s clips with hook headlines & captions using Gemini or Groq with model fallback.
   static Future<List<ViralMomentProposal>> analyzeMoments({
     required List<TranscriptSegment> segments,
     required String provider, // 'gemini' | 'groq'
@@ -157,7 +166,6 @@ class AiClient {
     if (segments.isEmpty) return [];
 
     var transcriptText = segments.map((s) => s.toPromptLine()).join('\n');
-    // Respect Groq free-tier TPM limit (~24k chars max safe window)
     if (provider == 'groq' && transcriptText.length > 24000) {
       transcriptText = transcriptText.substring(0, 24000);
     }
@@ -177,9 +185,9 @@ $transcriptText
 
     final String rawJsonText;
     if (provider == 'gemini') {
-      rawJsonText = await _callGemini(apiKey: apiKey, prompt: prompt);
+      rawJsonText = await _callGeminiWithFallback(apiKey: apiKey.trim(), prompt: prompt);
     } else {
-      rawJsonText = await _callGroqChat(apiKey: apiKey, prompt: prompt);
+      rawJsonText = await _callGroqChatWithFallback(apiKey: apiKey.trim(), prompt: prompt);
     }
 
     return parseAndValidateMoments(rawJsonText);
@@ -218,12 +226,28 @@ $transcriptText
     return proposals;
   }
 
-  static Future<String> _callGemini({
+  static Future<String> _callGeminiWithFallback({
     required String apiKey,
     required String prompt,
   }) async {
+    Exception? lastErr;
+    for (final model in AppConfig.geminiFallbackModels) {
+      try {
+        return await _callGeminiModel(apiKey: apiKey, model: model, prompt: prompt);
+      } catch (e) {
+        lastErr = e is Exception ? e : Exception(e.toString());
+      }
+    }
+    throw lastErr ?? Exception('Semua model Gemini gagal merespons.');
+  }
+
+  static Future<String> _callGeminiModel({
+    required String apiKey,
+    required String model,
+    required String prompt,
+  }) async {
     final uri = Uri.parse(
-      '${AppConfig.geminiBaseUrl}/${AppConfig.defaultGeminiModel}:generateContent?key=$apiKey',
+      '${AppConfig.geminiBaseUrl}/$model:generateContent?key=$apiKey',
     );
     final resp = await http.post(
       uri,
@@ -244,7 +268,7 @@ $transcriptText
     );
 
     if (resp.statusCode != 200) {
-      throw HttpException('Gemini HTTP ${resp.statusCode}: ${resp.body}');
+      throw HttpException('Gemini ($model) HTTP ${resp.statusCode}: ${resp.body}');
     }
     final data = jsonDecode(resp.body) as Map<String, dynamic>;
     final candidates = data['candidates'] as List<dynamic>? ?? [];
@@ -253,8 +277,24 @@ $transcriptText
     return parts.map((p) => p['text'] as String? ?? '').join();
   }
 
-  static Future<String> _callGroqChat({
+  static Future<String> _callGroqChatWithFallback({
     required String apiKey,
+    required String prompt,
+  }) async {
+    Exception? lastErr;
+    for (final model in AppConfig.groqChatFallbackModels) {
+      try {
+        return await _callGroqChatModel(apiKey: apiKey, model: model, prompt: prompt);
+      } catch (e) {
+        lastErr = e is Exception ? e : Exception(e.toString());
+      }
+    }
+    throw lastErr ?? Exception('Semua model Groq gagal merespons.');
+  }
+
+  static Future<String> _callGroqChatModel({
+    required String apiKey,
+    required String model,
     required String prompt,
   }) async {
     final resp = await http.post(
@@ -264,7 +304,7 @@ $transcriptText
         'Authorization': 'Bearer $apiKey',
       },
       body: jsonEncode({
-        'model': AppConfig.defaultGroqModel,
+        'model': model,
         'temperature': 0.4,
         'messages': [
           {'role': 'user', 'content': prompt}
@@ -273,7 +313,7 @@ $transcriptText
     );
 
     if (resp.statusCode != 200) {
-      throw HttpException('Groq HTTP ${resp.statusCode}: ${resp.body}');
+      throw HttpException('Groq ($model) HTTP ${resp.statusCode}: ${resp.body}');
     }
     final data = jsonDecode(resp.body) as Map<String, dynamic>;
     final choices = data['choices'] as List<dynamic>? ?? [];
