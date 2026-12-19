@@ -27,6 +27,7 @@ class _SettingsPageState extends State<SettingsPage> {
   final _igUserIdCtrl = TextEditingController();
   final _igTokenCtrl = TextEditingController();
   final _ttTokenCtrl = TextEditingController();
+  final _metaCookieCtrl = TextEditingController();
 
   PackageInfo? _pkg;
   bool _checkingUpdate = false;
@@ -60,6 +61,7 @@ class _SettingsPageState extends State<SettingsPage> {
       _igUserIdCtrl.text = prefs.getString('ig_user_id') ?? '';
       _igTokenCtrl.text = prefs.getString('ig_access_token') ?? '';
       _ttTokenCtrl.text = prefs.getString('tt_access_token') ?? '';
+      _metaCookieCtrl.text = prefs.getString('meta_session_cookie') ?? '';
       _pkg = pkg;
       _modelReady = modelReady;
       _modelBytes = modelBytes;
@@ -76,9 +78,10 @@ class _SettingsPageState extends State<SettingsPage> {
     await prefs.setString('ig_user_id', _igUserIdCtrl.text.trim());
     await prefs.setString('ig_access_token', _igTokenCtrl.text.trim());
     await prefs.setString('tt_access_token', _ttTokenCtrl.text.trim());
+    await prefs.setString('meta_session_cookie', _metaCookieCtrl.text.trim());
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Semua API Key & Token tersimpan aman di perangkat.')),
+      const SnackBar(content: Text('Semua API Key, Token & Cookie tersimpan aman di perangkat.')),
     );
   }
 
@@ -200,6 +203,7 @@ class _SettingsPageState extends State<SettingsPage> {
     _igUserIdCtrl.dispose();
     _igTokenCtrl.dispose();
     _ttTokenCtrl.dispose();
+    _metaCookieCtrl.dispose();
     super.dispose();
   }
 
@@ -325,11 +329,33 @@ class _SettingsPageState extends State<SettingsPage> {
             ],
           ),
         ),
+        const SizedBox(height: 12),
+        Card(
+          child: ExpansionTile(
+            title: const Text('Anti-Limit Download Sosmed (Opsional)'),
+            subtitle: const Text('Atasi batas anonim IG/FB/Threads setelah 2–3 video'),
+            childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            children: [
+              TextField(
+                controller: _metaCookieCtrl,
+                obscureText: true,
+                decoration: const InputDecoration(
+                  labelText: 'Cookie Browser Meta (IG / FB / Threads)',
+                  hintText: 'sessionid=...; csrftoken=... (opsional, disimpan lokal)',
+                  helperText:
+                      'Hanya diisi jika sering terkena limit anonim saat unduh banyak video IG/FB berturut-turut.',
+                  helperMaxLines: 2,
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ],
+          ),
+        ),
         const SizedBox(height: 8),
         FilledButton.icon(
           onPressed: _saveKeys,
           icon: const Icon(Icons.save),
-          label: const Text('Simpan Semua Key & Token'),
+          label: const Text('Simpan Semua Key, Token & Cookie'),
         ),
         const SizedBox(height: 12),
         if (!kIsWeb && Platform.isAndroid) ...[

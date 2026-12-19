@@ -2,6 +2,15 @@
 
 Semua perubahan penting pada **Reclip** dicatat di sini dan otomatis ditampilkan pada GitHub Releases serta popup **Cek Update** di dalam aplikasi.
 
+## [0.3.6] - 2026-12-19
+### Added
+- **Downloader Video TikTok (Tanpa Watermark — Android, iOS, & Windows)**: Mendukung `tiktok.com`, `vt.tiktok.com`, dan `vm.tiktok.com` via TikWM HD API (otomatis retry jika kena jeda 1 req/s), fallback HTML `__UNIVERSAL_DATA_FOR_REHYDRATION__`, serta fallback `yt-dlp` Android.
+- **Tombol Paste Link & Clear**: Menambahkan tombol **Paste Link** (otomatis mengekstrak URL bersih dari teks share Sosmed) dan tombol **Clear** di bawah kolom input link pada tab Beranda.
+- **Anti-Limit Download & AI**:
+  - Rotasi User-Agent browser + multi-endpoint fallback untuk Instagram (`/embed/captioned/`, GraphQL), Facebook (`m.facebook.com`, `plugins/video.php`), Threads (`.com`/`.net`), dan YouTube (`mweb` + backoff 429).
+  - Menambahkan opsi **Cookie Browser Meta (Opsional)** di tab **Pengaturan -> Anti-Limit Download Sosmed** untuk melewati batas anonim 2–3 video pada Instagram/Facebook/Threads.
+  - Menambahkan pacing batch, backoff retry `429`, dan auto-failover Gemini <-> Groq saat memproses mode **AI Auto**.
+
 ## [0.3.5] - 2026-12-17
 ### Added
 - **Versi Windows Desktop (`.exe` Installer & `.zip` Portable)**: Menambahkan runner Windows 64-bit (`Reclip Studio`) beserta dukungan `sqflite_common_ffi`, `video_player_win`, `ffmpeg_kit_flutter_new` (GPL + `libx264`/`libass`), `sherpa_onnx`, escaping path FFmpeg Windows, serta simpan video ke folder `Videos\Reclip`.

@@ -117,6 +117,7 @@ class MainActivity : FlutterActivity() {
                     "download" -> {
                         val url = call.argument<String>("url")
                         val outDir = call.argument<String>("outDir")
+                        val cookie = call.argument<String>("cookie")
                         if (url.isNullOrBlank() || outDir.isNullOrBlank()) {
                             result.error("INVALID_ARGS", "url and outDir are required", null)
                             return@setMethodCallHandler
@@ -136,6 +137,9 @@ class MainActivity : FlutterActivity() {
                                         "--user-agent",
                                         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
                                     )
+                                    if (!cookie.isNullOrBlank()) {
+                                        addOption("--add-header", "Cookie:${cookie.trim()}")
+                                    }
                                     addOption("-o", "${jobDir.absolutePath}/%(id)s.%(ext)s")
                                 }
                                 YoutubeDL.execute(request, null, null)

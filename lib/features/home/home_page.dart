@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -47,7 +48,8 @@ class _HomePageState extends State<HomePage> {
   String? _manualSrtName;
 
   bool _isRunning = false;
-  String _statusText = 'Tempel link YouTube, cari video, atau pilih file lokal.';
+  String _statusText =
+      'Tempel link YouTube, TikTok, IG, FB, Threads, atau pilih file lokal.';
   double? _progress;
 
   @override
@@ -58,6 +60,27 @@ class _HomePageState extends State<HomePage> {
     _manualDurCtrl.dispose();
     _manualHeadlineCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _pasteUrl() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final raw = data?.text?.trim() ?? '';
+    if (raw.isEmpty) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Clipboard kosong. Salin link video dulu.')),
+      );
+      return;
+    }
+    final cleanUrl = FfmpegPipeline.extractFirstUrl(raw);
+    setState(() {
+      _urlCtrl.text = cleanUrl;
+      _urlCtrl.selection = TextSelection.collapsed(offset: cleanUrl.length);
+    });
+  }
+
+  void _clearUrl() {
+    setState(() => _urlCtrl.clear());
   }
 
   Future<void> _searchYouTube() async {
@@ -109,7 +132,9 @@ class _HomePageState extends State<HomePage> {
     if (url.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Tempel link video YouTube, Instagram, Facebook, atau Threads terlebih dahulu.'),
+          content: Text(
+            'Tempel link video YouTube, TikTok, Instagram, Facebook, atau Threads terlebih dahulu.',
+          ),
         ),
       );
       return;
@@ -317,6 +342,8 @@ class _HomePageState extends State<HomePage> {
       }
 
       final activeKey = _aiProvider == 'gemini' ? geminiKey : groqKey;
+      final fallbackProvider = _aiProvider == 'gemini' ? 'groq' : 'gemini';
+      final fallbackKey = _aiProvider == 'gemini' ? groqKey : geminiKey;
       if (_subtitleLang != 'original') {
         if (!mounted) return;
         setState(() {
@@ -330,6 +357,8 @@ class _HomePageState extends State<HomePage> {
           targetLanguage: _subtitleLang,
           provider: _aiProvider,
           apiKey: activeKey,
+          fallbackProvider: fallbackProvider,
+          fallbackApiKey: fallbackKey,
         );
       }
 
@@ -342,6 +371,8 @@ class _HomePageState extends State<HomePage> {
         segments: segments,
         provider: _aiProvider,
         apiKey: activeKey,
+        fallbackProvider: fallbackProvider,
+        fallbackApiKey: fallbackKey,
       );
 
       if (moments.isEmpty) {
@@ -491,14 +522,36 @@ class _HomePageState extends State<HomePage> {
                 const SizedBox(height: 14),
                 TextField(
                   controller: _urlCtrl,
+                  onChanged: (_) => setState(() {}),
                   decoration: const InputDecoration(
-                    labelText: 'Link Video (YouTube, IG, FB, Threads)',
-                    hintText: 'https://www.instagram.com/reel/... atau YouTube / FB / Threads',
-                    helperText: 'Mendukung YouTube, Instagram Reels/Post, Facebook Watch/Reels, & Threads',
+                    labelText: 'Link Video (TikTok, IG, FB, Threads, YT)',
+                    hintText: 'https://vt.tiktok.com/... atau IG / FB / Threads / YT',
+                    helperText:
+                        'Mendukung TikTok (tanpa watermark), IG Reels, FB Watch/Reels, Threads, & YouTube',
                     helperMaxLines: 2,
                     border: OutlineInputBorder(),
                     prefixIcon: Icon(Icons.link),
                   ),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: _isRunning ? null : _pasteUrl,
+                        icon: const Icon(Icons.content_paste, size: 18),
+                        label: const Text('Paste Link'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: (_isRunning || _urlCtrl.text.isEmpty) ? null : _clearUrl,
+                        icon: const Icon(Icons.clear, size: 18),
+                        label: const Text('Clear'),
+                      ),
+                    ),
+                  ],
                 ),
                 if (_mode == 'ai') ...[
                   const SizedBox(height: 12),

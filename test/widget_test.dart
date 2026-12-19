@@ -162,7 +162,19 @@ Baris kedua
     expect(items[2].duration, const Duration(minutes: 13, seconds: 32));
   });
 
-  test('FfmpegPipeline detects Meta, YouTube, and direct video platforms', () {
+  test('FfmpegPipeline detects TikTok, Meta, YouTube, and direct video platforms', () {
+    expect(
+      FfmpegPipeline.detectVideoPlatform('https://vt.tiktok.com/ZS12345/'),
+      SocialVideoPlatform.tiktok,
+    );
+    expect(
+      FfmpegPipeline.detectVideoPlatform('Cek video viral ini https://www.tiktok.com/@u/video/123'),
+      SocialVideoPlatform.tiktok,
+    );
+    expect(
+      FfmpegPipeline.extractFirstUrl('Nonton yuk! https://vt.tiktok.com/abc/ #fyp'),
+      'https://vt.tiktok.com/abc/',
+    );
     expect(
       FfmpegPipeline.detectVideoPlatform('https://www.instagram.com/reel/CDUMkliABpa/'),
       SocialVideoPlatform.instagram,
@@ -191,6 +203,28 @@ Baris kedua
       FfmpegPipeline.detectVideoPlatform('https://cdn.example.com/clip.mp4?token=1'),
       SocialVideoPlatform.direct,
     );
+  });
+
+  test('FfmpegPipeline extracts TikTok HD MP4 from TikWM JSON and HTML', () {
+    const tikWmJson = '''
+    {"code":0,"msg":"success","data":{"title":"Lucu banget!","hdplay":"/video/media/hdplay/123.mp4","play":"/video/media/play/123.mp4"}}
+    ''';
+    final parsedApi = FfmpegPipeline.extractTikWmResponse(tikWmJson);
+    expect(parsedApi, isNotNull);
+    expect(parsedApi!.videoUrl, 'https://www.tikwm.com/video/media/hdplay/123.mp4');
+    expect(parsedApi.title, 'Lucu banget!');
+
+    const tiktokHtml = '''
+    <html><body>
+      <script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">
+        {"__DEFAULT_SCOPE__":{"webapp.video-detail":{"itemInfo":{"itemStruct":{"desc":"Demo TikTok","video":{"playAddr":"https://v16.tiktokcdn.com/demo.mp4"}}}}}}
+      </script>
+    </body></html>
+    ''';
+    final parsedHtml = FfmpegPipeline.extractTikTokHtmlVideoInfo(tiktokHtml);
+    expect(parsedHtml, isNotNull);
+    expect(parsedHtml!.videoUrl, 'https://v16.tiktokcdn.com/demo.mp4');
+    expect(parsedHtml.title, 'Demo TikTok');
   });
 
   test('FfmpegPipeline extracts Instagram, Threads, and Facebook HD MP4 URLs safely', () {
@@ -250,7 +284,7 @@ Baris kedua
     expect(ReleaseInfo.compareSemver('0.10.0', '0.2.0'), greaterThan(0));
   });
 
-  testWidgets('ReclipApp renders 4 navigation tabs', (WidgetTester tester) async {
+  testWidgets('ReclipApp renders 4 navigation tabs and Paste/Clear buttons', (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
     await tester.pumpWidget(const ReclipApp());
     await tester.pump();
@@ -259,5 +293,7 @@ Baris kedua
     expect(find.text('Studio'), findsOneWidget);
     expect(find.text('Jadwal'), findsOneWidget);
     expect(find.text('Pengaturan'), findsOneWidget);
+    expect(find.text('Paste Link'), findsOneWidget);
+    expect(find.text('Clear'), findsOneWidget);
   });
 }

@@ -8,12 +8,14 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
 import '../ai/ai_client.dart';
 
 enum SocialVideoPlatform {
   youtube,
+  tiktok,
   instagram,
   facebook,
   threads,
@@ -545,37 +547,67 @@ class FfmpegPipeline {
     return 'YouTube_$videoId';
   }
 
+  static String extractFirstUrl(String raw) {
+    final trimmed = raw.trim();
+    final match = RegExp(r'https?://[^\s<>"\x27]+').firstMatch(trimmed);
+    return match?.group(0) ?? trimmed;
+  }
+
   static Future<({String title, String filePath})> downloadVideo(
     String url, {
     void Function(double progress)? onProgress,
+    String? metaSessionCookie,
   }) async {
-    final cleanUrl = url.trim();
+    final cleanUrl = extractFirstUrl(url);
     final platform = detectVideoPlatform(cleanUrl);
+
+    String? cookie = metaSessionCookie?.trim();
+    if ((cookie == null || cookie.isEmpty) &&
+        (platform == SocialVideoPlatform.instagram ||
+            platform == SocialVideoPlatform.facebook ||
+            platform == SocialVideoPlatform.threads)) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        cookie = prefs.getString('meta_session_cookie')?.trim();
+      } catch (_) {}
+    }
+
     switch (platform) {
       case SocialVideoPlatform.youtube:
         return downloadYouTubeVideo(cleanUrl, onProgress: onProgress);
+      case SocialVideoPlatform.tiktok:
+        return _downloadTikTokVideo(cleanUrl, onProgress: onProgress);
       case SocialVideoPlatform.instagram:
       case SocialVideoPlatform.facebook:
       case SocialVideoPlatform.threads:
-        return _downloadMetaVideo(cleanUrl, platform: platform, onProgress: onProgress);
+        return _downloadMetaVideo(
+          cleanUrl,
+          platform: platform,
+          sessionCookie: cookie,
+          onProgress: onProgress,
+        );
       case SocialVideoPlatform.direct:
         return _downloadDirectVideo(cleanUrl, onProgress: onProgress);
       case SocialVideoPlatform.unknown:
         throw Exception(
-          'Link tidak dikenali. Gunakan link YouTube, Instagram, Facebook, Threads, atau URL MP4 langsung.',
+          'Link tidak dikenali. Gunakan link YouTube, TikTok, Instagram, Facebook, Threads, atau URL MP4 langsung.',
         );
     }
   }
 
   static SocialVideoPlatform detectVideoPlatform(String url) {
-    final lower = url.trim().toLowerCase();
-    final uri = Uri.tryParse(url.trim());
+    final clean = extractFirstUrl(url);
+    final lower = clean.toLowerCase();
+    final uri = Uri.tryParse(clean);
     final host = uri?.host.toLowerCase() ?? '';
 
     if (host.contains('youtube.com') ||
         host.contains('youtu.be') ||
-        RegExp(r'^[a-zA-Z0-9_-]{11}$').hasMatch(url.trim())) {
+        RegExp(r'^[a-zA-Z0-9_-]{11}$').hasMatch(clean)) {
       return SocialVideoPlatform.youtube;
+    }
+    if (host.contains('tiktok.com')) {
+      return SocialVideoPlatform.tiktok;
     }
     if (host.contains('instagram.com') || host.contains('instagr.am')) {
       return SocialVideoPlatform.instagram;
@@ -605,6 +637,8 @@ class FfmpegPipeline {
     switch (platform) {
       case SocialVideoPlatform.youtube:
         return 'YouTube';
+      case SocialVideoPlatform.tiktok:
+        return 'TikTok';
       case SocialVideoPlatform.instagram:
         return 'Instagram';
       case SocialVideoPlatform.facebook:
@@ -618,22 +652,192 @@ class FfmpegPipeline {
     }
   }
 
+  static const _browserUserAgents = [
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15',
+    'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0',
+  ];
+
+  static int _uaCounter = 0;
+
+  static String get _nextUserAgent {
+    final ua = _browserUserAgents[_uaCounter % _browserUserAgents.length];
+    _uaCounter++;
+    return ua;
+  }
+
   static const _browserUa =
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
-  static const _metaNavHeaders = {
-    'User-Agent': _browserUa,
-    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
-    'Accept-Language': 'id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7',
-    'Sec-Fetch-Dest': 'document',
-    'Sec-Fetch-Mode': 'navigate',
-    'Sec-Fetch-Site': 'none',
-    'Sec-Fetch-User': '?1',
-  };
+  static Map<String, String> _buildMetaNavHeaders({String? userAgent, String? cookie}) => {
+        'User-Agent': userAgent ?? _nextUserAgent,
+        'Accept':
+            'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+        'Accept-Language': 'id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7',
+        'Sec-Fetch-Dest': 'document',
+        'Sec-Fetch-Mode': 'navigate',
+        'Sec-Fetch-Site': 'none',
+        'Sec-Fetch-User': '?1',
+        if (cookie != null && cookie.trim().isNotEmpty) 'Cookie': cookie.trim(),
+      };
+
+  static Future<({String title, String filePath})> _downloadTikTokVideo(
+    String url, {
+    void Function(double progress)? onProgress,
+  }) async {
+    final appDir = await getApplicationDocumentsDirectory();
+    final srcDir = Directory(p.join(appDir.path, 'sources'));
+    if (!await srcDir.exists()) await srcDir.create(recursive: true);
+
+    onProgress?.call(0.1);
+    Object? lastErr;
+
+    // 1. Primary: TikWM free watermark-free HD API (with 1 req/s rate-limit retry)
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        final apiUri = Uri.https('www.tikwm.com', '/api/', {'url': url, 'hd': '1'});
+        final resp = await http
+            .get(apiUri, headers: {'User-Agent': _nextUserAgent, 'Accept': 'application/json'})
+            .timeout(const Duration(seconds: 15));
+        if (resp.statusCode == 200) {
+          final parsed = extractTikWmResponse(resp.body);
+          if (parsed != null) {
+            onProgress?.call(0.25);
+            final outPath = p.join(
+              srcDir.path,
+              'tiktok_${DateTime.now().millisecondsSinceEpoch}.mp4',
+            );
+            await _downloadFileUrl(
+              parsed.videoUrl,
+              outPath,
+              onProgress: (prog) => onProgress?.call(0.25 + prog * 0.75),
+            );
+            if (await File(outPath).exists() && await File(outPath).length() > 1024) {
+              onProgress?.call(1.0);
+              return (title: parsed.title, filePath: outPath);
+            }
+          }
+          // TikWM 1 req/s public limit message triggers short backoff & retry
+          if (resp.body.toLowerCase().contains('limit') && attempt == 0) {
+            await Future<void>.delayed(const Duration(milliseconds: 1400));
+            continue;
+          }
+        }
+      } catch (e) {
+        lastErr = e;
+      }
+      break;
+    }
+
+    // 2. Fallback: Direct TikTok HTML (__UNIVERSAL_DATA_FOR_REHYDRATION__) + cookies/Referer
+    try {
+      onProgress?.call(0.2);
+      final page = await _getWithRedirects(url, headers: _buildMetaNavHeaders());
+      final ttInfo = extractTikTokHtmlVideoInfo(page.body);
+      if (ttInfo != null) {
+        final outPath = p.join(
+          srcDir.path,
+          'tiktok_${DateTime.now().millisecondsSinceEpoch}.mp4',
+        );
+        final cookieHeader =
+            page.cookies.entries.map((e) => '${e.key}=${e.value}').join('; ');
+        await _downloadFileUrl(
+          ttInfo.videoUrl,
+          outPath,
+          extraHeaders: {
+            'Referer': 'https://www.tiktok.com/',
+            if (cookieHeader.isNotEmpty) 'Cookie': cookieHeader,
+          },
+          onProgress: (prog) => onProgress?.call(0.25 + prog * 0.75),
+        );
+        if (await File(outPath).exists() && await File(outPath).length() > 1024) {
+          onProgress?.call(1.0);
+          return (title: ttInfo.title, filePath: outPath);
+        }
+      }
+    } catch (e) {
+      lastErr = '${lastErr ?? ""} | HTML: $e';
+    }
+
+    // 3. Fallback Android: bundled yt-dlp
+    if (!kIsWeb && Platform.isAndroid) {
+      try {
+        final res = await _ytdlpChannel.invokeMapMethod<String, dynamic>(
+          'download',
+          {'url': url, 'outDir': srcDir.path},
+        );
+        final path = res?['filePath'] as String?;
+        if (path != null && await File(path).exists()) {
+          onProgress?.call(1.0);
+          return (title: 'TikTok Video', filePath: path);
+        }
+      } catch (e) {
+        lastErr = '${lastErr ?? ""} | yt-dlp: $e';
+      }
+    }
+
+    throw Exception(
+      'Gagal mengunduh video TikTok. Pastikan link video valid & bersifat publik. '
+      '${lastErr != null ? "Detail: $lastErr" : ""}',
+    );
+  }
+
+  static ({String videoUrl, String title})? extractTikWmResponse(String rawJson) {
+    try {
+      final decoded = jsonDecode(rawJson);
+      if (decoded is! Map<String, dynamic>) return null;
+      if (decoded['code'] != 0) return null;
+      final data = decoded['data'];
+      if (data is! Map<String, dynamic>) return null;
+
+      var videoUrl = (data['hdplay'] ?? data['play'] ?? data['wmplay'])?.toString().trim() ?? '';
+      if (videoUrl.isEmpty) return null;
+      if (videoUrl.startsWith('/')) {
+        videoUrl = 'https://www.tikwm.com$videoUrl';
+      }
+      final rawTitle = (data['title'] as String? ?? '').replaceAll(RegExp(r'\s+'), ' ').trim();
+      final title = rawTitle.isEmpty
+          ? 'TikTok Video'
+          : (rawTitle.length > 90 ? '${rawTitle.substring(0, 87)}...' : rawTitle);
+      return (videoUrl: videoUrl, title: title);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static ({String videoUrl, String title})? extractTikTokHtmlVideoInfo(String html) {
+    final m = RegExp(
+      r'<script[^>]+id=["\x27]__UNIVERSAL_DATA_FOR_REHYDRATION__["\x27][^>]*>(.*?)</script>',
+      dotAll: true,
+    ).firstMatch(html);
+    if (m != null) {
+      try {
+        final decoded = jsonDecode(m.group(1)!) as Map<String, dynamic>;
+        final defaultScope = decoded['__DEFAULT_SCOPE__'] as Map<String, dynamic>?;
+        final detail = defaultScope?['webapp.video-detail'] as Map<String, dynamic>?;
+        final itemStruct = (detail?['itemInfo'] as Map<String, dynamic>?)?['itemStruct']
+            as Map<String, dynamic>?;
+        final video = itemStruct?['video'] as Map<String, dynamic>?;
+        final play = (video?['playAddr'] ?? video?['downloadAddr'])?.toString().trim() ?? '';
+        if (play.isNotEmpty) {
+          final desc = (itemStruct?['desc'] as String? ?? '')
+              .replaceAll(RegExp(r'\s+'), ' ')
+              .trim();
+          final title = desc.isEmpty
+              ? 'TikTok Video'
+              : (desc.length > 90 ? '${desc.substring(0, 87)}...' : desc);
+          return (videoUrl: play, title: title);
+        }
+      } catch (_) {}
+    }
+    return null;
+  }
 
   static Future<({String title, String filePath})> _downloadMetaVideo(
     String url, {
     required SocialVideoPlatform platform,
+    String? sessionCookie,
     void Function(double progress)? onProgress,
   }) async {
     final appDir = await getApplicationDocumentsDirectory();
@@ -642,11 +846,13 @@ class FfmpegPipeline {
 
     onProgress?.call(0.1);
     Object? dartError;
+    var hitRateLimit = false;
 
-    // 1. Cross-platform native Dart Meta extractor (works on iOS & Android)
+    // 1. Cross-platform native Dart Meta extractor (works on iOS, Android & Windows)
     try {
-      final extracted = await _extractMetaStream(url, platform);
-      if (extracted != null) {
+      final result = await _extractMetaStream(url, platform, sessionCookie: sessionCookie);
+      hitRateLimit = result.hitRateLimit;
+      if (result.info != null) {
         onProgress?.call(0.25);
         final prefix = platform.name;
         final outPath = p.join(
@@ -654,13 +860,16 @@ class FfmpegPipeline {
           '${prefix}_${DateTime.now().millisecondsSinceEpoch}.mp4',
         );
         await _downloadFileUrl(
-          extracted.videoUrl,
+          result.info!.videoUrl,
           outPath,
+          extraHeaders: {
+            if (sessionCookie != null && sessionCookie.isNotEmpty) 'Cookie': sessionCookie,
+          },
           onProgress: (prog) => onProgress?.call(0.25 + prog * 0.75),
         );
         if (await File(outPath).exists() && await File(outPath).length() > 1024) {
           onProgress?.call(1.0);
-          return (title: extracted.title, filePath: outPath);
+          return (title: result.info!.title, filePath: outPath);
         }
       }
     } catch (e) {
@@ -676,7 +885,11 @@ class FfmpegPipeline {
             : url;
         final res = await _ytdlpChannel.invokeMapMethod<String, dynamic>(
           'download',
-          {'url': normalizedUrl, 'outDir': srcDir.path},
+          {
+            'url': normalizedUrl,
+            'outDir': srcDir.path,
+            if (sessionCookie != null && sessionCookie.isNotEmpty) 'cookie': sessionCookie,
+          },
         );
         final path = res?['filePath'] as String?;
         if (path != null && await File(path).exists()) {
@@ -684,8 +897,19 @@ class FfmpegPipeline {
           return (title: '${platformLabel(platform)} Video', filePath: path);
         }
       } catch (e) {
+        final msg = e.toString().toLowerCase();
+        if (msg.contains('login') || msg.contains('rate-limit') || msg.contains('429')) {
+          hitRateLimit = true;
+        }
         dartError = '${dartError ?? ""} | yt-dlp: $e';
       }
+    }
+
+    if (hitRateLimit) {
+      throw Exception(
+        '${platformLabel(platform)} membatasi akses anonim sementara (rate-limit setelah beberapa video).\n'
+        'Cara mengatasi: tunggu 2–5 menit, ganti jaringan/IP (Wi-Fi <-> Data), atau tempel Cookie sesi browser di tab Pengaturan -> Anti-Limit Sosmed.',
+      );
     }
 
     throw Exception(
@@ -713,13 +937,14 @@ class FfmpegPipeline {
     return (title: rawName, filePath: outPath);
   }
 
-  static Future<({String videoUrl, String title})?> _extractMetaStream(
+  static Future<({({String videoUrl, String title})? info, bool hitRateLimit})> _extractMetaStream(
     String url,
-    SocialVideoPlatform platform,
-  ) async {
+    SocialVideoPlatform platform, {
+    String? sessionCookie,
+  }) async {
     final candidates = <String>[url];
 
-    // Normalize Threads domains (.com <-> .net) and Facebook Reel watch fallback
+    // Multi-endpoint URL candidates to avoid hitting a single endpoint rate-limit
     if (platform == SocialVideoPlatform.threads) {
       if (url.contains('threads.net')) {
         candidates.add(url.replaceFirst('threads.net', 'threads.com'));
@@ -731,25 +956,61 @@ class FfmpegPipeline {
       if (reelMatch != null) {
         candidates.add('https://m.facebook.com/watch/?v=${reelMatch.group(1)}&_rdr');
       }
+      candidates.add(
+        'https://www.facebook.com/plugins/video.php?href=${Uri.encodeComponent(url)}&show_text=0',
+      );
+    } else if (platform == SocialVideoPlatform.instagram) {
+      final scMatch = RegExp(r'/(?:reel|reels|p|tv)/([A-Za-z0-9_-]+)').firstMatch(url);
+      if (scMatch != null) {
+        final sc = scMatch.group(1)!;
+        candidates.add('https://www.instagram.com/reel/$sc/embed/captioned/');
+        candidates.add('https://www.instagram.com/p/$sc/embed/');
+      }
     }
 
+    var hitRateLimit = false;
     for (final candidate in candidates) {
-      final page = await _getWithRedirects(candidate, headers: _metaNavHeaders);
+      final page = await _getWithRedirects(
+        candidate,
+        headers: _buildMetaNavHeaders(cookie: sessionCookie),
+      );
+      if (page.statusCode == 429 || _looksLikeMetaLoginWall(page.finalUrl, page.body)) {
+        hitRateLimit = true;
+      }
+
       final info = extractMetaVideoInfo(page.body, platform: platform);
       if (info != null) {
-        return info;
+        return (info: info, hitRateLimit: hitRateLimit);
       }
 
-      // Instagram GraphQL fallback using session csrftoken + LSD if SSR HTML lacks video_versions
+      // Instagram GraphQL fallback using session csrftoken + LSD
       if (platform == SocialVideoPlatform.instagram) {
-        final gqlInfo = await _tryInstagramGraphQl(page.finalUrl, page.body, page.cookies);
-        if (gqlInfo != null) return gqlInfo;
+        final mergedCookies = <String, String>{...page.cookies};
+        if (sessionCookie != null && sessionCookie.isNotEmpty) {
+          for (final part in sessionCookie.split(';')) {
+            final eq = part.indexOf('=');
+            if (eq > 0) {
+              mergedCookies[part.substring(0, eq).trim()] = part.substring(eq + 1).trim();
+            }
+          }
+        }
+        final gqlInfo = await _tryInstagramGraphQl(page.finalUrl, page.body, mergedCookies);
+        if (gqlInfo != null) return (info: gqlInfo, hitRateLimit: hitRateLimit);
       }
     }
-    return null;
+    return (info: null, hitRateLimit: hitRateLimit);
   }
 
-  static Future<({String body, String finalUrl, Map<String, String> cookies})> _getWithRedirects(
+  static bool _looksLikeMetaLoginWall(String finalUrl, String body) {
+    final lowerUrl = finalUrl.toLowerCase();
+    if (lowerUrl.contains('/accounts/login') || lowerUrl.contains('/login.php')) {
+      return true;
+    }
+    return body.contains('id="login_form"') || body.contains('id="loginbutton"');
+  }
+
+  static Future<({String body, String finalUrl, Map<String, String> cookies, int statusCode})>
+      _getWithRedirects(
     String url, {
     required Map<String, String> headers,
     int maxHops = 5,
@@ -762,7 +1023,7 @@ class FfmpegPipeline {
         final req = http.Request('GET', current)
           ..followRedirects = false
           ..headers.addAll(headers);
-        if (cookies.isNotEmpty) {
+        if (cookies.isNotEmpty && !headers.containsKey('Cookie')) {
           req.headers['Cookie'] = cookies.entries.map((e) => '${e.key}=${e.value}').join('; ');
         }
         final streamed = await client.send(req).timeout(const Duration(seconds: 15));
@@ -780,7 +1041,12 @@ class FfmpegPipeline {
           continue;
         }
         final body = await streamed.stream.bytesToString();
-        return (body: body, finalUrl: current.toString(), cookies: cookies);
+        return (
+          body: body,
+          finalUrl: current.toString(),
+          cookies: cookies,
+          statusCode: streamed.statusCode,
+        );
       }
       throw Exception('Terlalu banyak redirect pada URL');
     } finally {
@@ -978,21 +1244,33 @@ class FfmpegPipeline {
   static Future<void> _downloadFileUrl(
     String url,
     String filePath, {
+    Map<String, String>? extraHeaders,
     void Function(double progress)? onProgress,
   }) async {
-    final client = http.Client();
-    try {
-      final req = http.Request('GET', Uri.parse(url))
-        ..headers['User-Agent'] = _browserUa
-        ..headers['Accept'] = '*/*';
-      final resp = await client.send(req).timeout(const Duration(seconds: 30));
-      if (resp.statusCode < 200 || resp.statusCode >= 300) {
-        throw Exception('HTTP ${resp.statusCode} saat mengunduh media');
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final client = http.Client();
+      try {
+        final req = http.Request('GET', Uri.parse(url))
+          ..headers['User-Agent'] = _browserUa
+          ..headers['Accept'] = '*/*';
+        if (extraHeaders != null) {
+          req.headers.addAll(extraHeaders);
+        }
+        final resp = await client.send(req).timeout(const Duration(seconds: 30));
+        if (resp.statusCode == 429 && attempt == 0) {
+          await resp.stream.drain<void>();
+          await Future<void>.delayed(const Duration(milliseconds: 1500));
+          continue;
+        }
+        if (resp.statusCode < 200 || resp.statusCode >= 300) {
+          throw Exception('HTTP ${resp.statusCode} saat mengunduh media');
+        }
+        final total = resp.contentLength ?? 0;
+        await _writeStreamToFile(resp.stream, filePath, total, onProgress);
+        return;
+      } finally {
+        client.close();
       }
-      final total = resp.contentLength ?? 0;
-      await _writeStreamToFile(resp.stream, filePath, total, onProgress);
-    } finally {
-      client.close();
     }
   }
 
@@ -1027,7 +1305,7 @@ class FfmpegPipeline {
       }
     }
 
-    // Fallback (and primary on iOS): Multi-client YoutubeExplode without WatchPage scraping
+    // Fallback (and primary on iOS & Windows): Multi-client YoutubeExplode without WatchPage scraping
     final yt = YoutubeExplode();
     try {
       final clients = [
@@ -1035,6 +1313,7 @@ class FfmpegPipeline {
         YoutubeApiClient.androidSdkless,
         YoutubeApiClient.android,
         YoutubeApiClient.ios,
+        YoutubeApiClient.mweb,
       ];
 
       Object? lastErr;
